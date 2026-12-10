@@ -45,8 +45,16 @@ pub const SERVER_NAME: &str = "cheesecloth";
 /// them apart from real connections.
 pub const PROBE_SERVER_NAME: &str = "probe.cheesecloth";
 
+/// aws-lc-rs, with hybrid post-quantum key exchange first. X25519MLKEM768 is
+/// secure while either X25519 or ML-KEM-768 is, so traffic recorded now stays
+/// private if X25519 is broken later. X25519 alone is only for nodes of older
+/// releases, which have no ML-KEM.
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    Arc::new(CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        ..default_provider()
+    })
 }
 
 fn presented_key(der: &[u8]) -> Result<NodeId, rustls::Error> {
@@ -77,7 +85,7 @@ fn no_tls12() -> Result<HandshakeSignatureValid, rustls::Error> {
 
 fn certified_key(id: &Identity) -> Result<Arc<CertifiedKey>> {
     let pkcs8 = PrivatePkcs8KeyDer::from([&ED25519_PKCS8_PREFIX[..], &id.secret()].concat());
-    let signer = rustls::crypto::ring::sign::any_eddsa_type(&pkcs8)?;
+    let signer = rustls::crypto::aws_lc_rs::sign::any_eddsa_type(&pkcs8)?;
     let spki = [&ED25519_SPKI_PREFIX[..], id.node_id().as_bytes()].concat();
     Ok(Arc::new(CertifiedKey::new(
         vec![CertificateDer::from(spki)],
@@ -182,17 +190,44 @@ impl ClientCertVerifier for AnyEd25519Client {
     }
 }
 
-pub fn server_config(me: &Identity, transport: Arc<TransportConfig>) -> Result<ServerConfig> {
+/// The TLS side of [`server_config`], with the crypto of `provider`.
+fn tls_server_config(me: &Identity, provider: Arc<CryptoProvider>) -> Result<rustls::ServerConfig> {
     let verifier = Arc::new(AnyEd25519Client {
-        provider: provider(),
+        provider: provider.clone(),
     });
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
         .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
             certified_key(me)?,
         )));
     tls.alpn_protocols = vec![ALPN.to_vec()];
+    Ok(tls)
+}
+
+/// The TLS side of [`client_config`], with the crypto of `provider`.
+fn tls_client_config(
+    me: &Identity,
+    expected: NodeId,
+    provider: Arc<CryptoProvider>,
+) -> Result<rustls::ClientConfig> {
+    let verifier = Arc::new(PinnedServer {
+        expected,
+        provider: provider.clone(),
+    });
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
+            certified_key(me)?,
+        )));
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    Ok(tls)
+}
+
+pub fn server_config(me: &Identity, transport: Arc<TransportConfig>) -> Result<ServerConfig> {
+    let tls = tls_server_config(me, provider())?;
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(transport);
     Ok(config)
@@ -203,18 +238,7 @@ pub fn client_config(
     expected: NodeId,
     transport: Arc<TransportConfig>,
 ) -> Result<ClientConfig> {
-    let verifier = Arc::new(PinnedServer {
-        expected,
-        provider: provider(),
-    });
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
-            certified_key(me)?,
-        )));
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let tls = tls_client_config(me, expected, provider())?;
     let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     config.transport_config(transport);
     Ok(config)

@@ -48,6 +48,11 @@ Each node has one UDP socket for QUIC. A node checks each peer's Ed25519 key,
 and only members may use member services. Non-members may only redeem an
 invite or ask about their own join.
 
+QUIC uses TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768). It
+stays secure while either X25519 or ML-KEM-768 does, so traffic recorded now
+stays private if X25519 is broken later. Nodes of older releases have no
+ML-KEM, and connect with X25519 alone.
+
 Every member connects to every relay. Other members connect directly only on
 the same LAN, or when there is no relay. Relayed messages are signed end to
 end. A relay can drop or delay them, but not change them.

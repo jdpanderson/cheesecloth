@@ -18,6 +18,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it and a quorum of voters run the same release. Don't make changes in
   the 10 minutes before an upgrade: such a command could be replayed once
   after it.
+- QUIC connections between nodes use hybrid post-quantum key exchange
+  (X25519MLKEM768). Traffic recorded now stays private if X25519 is broken
+  later, by a quantum computer or by a new classical attack, while
+  ML-KEM-768 holds. Nodes of older releases still connect, with X25519
+  alone. A later release will stop offering X25519 alone.
+- The TLS crypto library is aws-lc-rs instead of ring. Userspace WireGuard
+  still uses ring. Building for Windows on Arm needs clang-cl, from the
+  C++ Clang tools of Visual Studio.
 - Dependency updates, including `gotatun` 0.11, `serde` 1.0.230 and
   `rustls` 0.23.47. With `gotatun` 0.11, the binary no longer contains
   `curve25519-dalek` 4, which has an advisory for its AVX-512 code
