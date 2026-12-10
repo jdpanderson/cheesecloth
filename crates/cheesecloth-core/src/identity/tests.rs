@@ -80,3 +80,50 @@ fn signed_envelopes_keep_their_bytes() {
     // A signature that is cut short doesn't decode.
     assert!(postcard::from_bytes::<Signed<u32>>(&golden[..golden.len() - 1]).is_err());
 }
+
+impl<T> Signed<T> {
+    /// The same signer and body with a second valid signature, made by `id`
+    /// with another nonce. A signer can always make one, and with some
+    /// schemes, such as ECDSA, anyone can.
+    pub(crate) fn signed_again(&self, id: &Identity, domain: Domain) -> Signed<T> {
+        use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
+
+        assert_eq!(id.node_id(), self.signer, "only the signer signs again");
+        let mut key = ExpandedSecretKey::from(&id.secret());
+        key.hash_prefix[0] ^= 1;
+        let message = domain.message(&self.body);
+        let sig = raw_sign::<ed25519_dalek::Sha512>(&key, &message, &id.signing.verifying_key());
+        Signed {
+            sig: Signature(sig),
+            ..self.clone()
+        }
+    }
+}
+
+#[test]
+fn content_digests_leave_out_the_signature() {
+    let id = Identity::generate();
+    let a = id.seal(Domain::Command, &1u8);
+    let again = a.signed_again(&id, Domain::Command);
+    assert_ne!(a.sig, again.sig);
+    assert_eq!(again.open(Domain::Command).unwrap(), 1);
+    assert_ne!(a.digest(), again.digest());
+    assert_eq!(a.content_digest(), again.content_digest());
+
+    // The signer and the body both count.
+    let other_body = id.seal(Domain::Command, &2u8);
+    assert_ne!(a.content_digest(), other_body.content_digest());
+    let other_signer = Identity::generate().seal(Domain::Command, &1u8);
+    assert_ne!(a.content_digest(), other_signer.content_digest());
+}
+
+/// Content digests key the recent commands in the agreed state, so every
+/// node of a release must compute the same bytes.
+#[test]
+fn content_digests_keep_their_bytes() {
+    let sealed = Identity::from_secret([7; 32]).seal(Domain::Command, &42u32);
+    assert_eq!(
+        data_encoding::HEXLOWER.encode(&sealed.content_digest()),
+        "eb2fc672fcb5d3b9e889df21fe98e93b8e12b1cad97ab5cfa9bdb304a3962878"
+    );
+}

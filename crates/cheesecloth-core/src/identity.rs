@@ -204,12 +204,25 @@ impl<T: DeserializeOwned> Signed<T> {
         postcard::from_bytes(&self.body).map_err(|e| Error::Parse(e.to_string()))
     }
 
-    /// A stable hash of the signed envelope, used to detect replays.
+    /// A hash of the whole envelope, with the signature. The cluster ID is
+    /// made from it. One body can have more than one valid signature, so to
+    /// tell whether a value was seen before, use [`Self::content_digest`].
     pub fn digest(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
         h.update(&self.signer.0);
         h.update(&self.body);
         h.update(&self.sig.to_bytes());
+        *h.finalize().as_bytes()
+    }
+
+    /// A hash of the signer and the body, without the signature, used to
+    /// detect replays. It is the same for every valid signature of the body:
+    /// a signer can always make a second signature, and with some schemes,
+    /// such as ECDSA, anyone can.
+    pub fn content_digest(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new_derive_key("cheesecloth/1 signed content");
+        h.update(&self.signer.0);
+        h.update(&self.body);
         *h.finalize().as_bytes()
     }
 }

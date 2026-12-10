@@ -6,6 +6,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A command counts as a replay when its signer and body match a recent
+  command, whatever its signature. Before, the same command with a second
+  valid signature was applied again. With Ed25519 only the signer can make
+  a second signature, so this fixes no known attack. It prepares for
+  signature schemes where anyone can, such as ECDSA.
+- The agreed state records recent commands by a new key. Upgrade all nodes
+  together: a change, such as `invite`, fails unless the node that makes
+  it and a quorum of voters run the same release. Don't make changes in
+  the 10 minutes before an upgrade: such a command could be replayed once
+  after it.
+
 ## [0.5.1] - 2026-11-14
 
 ### Changed
