@@ -32,6 +32,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# For tests that sign the same bytes again with another nonce.
+ed25519-dalek = { workspace = true, features = ["digest", "hazmat"] }
 serde_json.workspace = true
 tempfile.workspace = true
 

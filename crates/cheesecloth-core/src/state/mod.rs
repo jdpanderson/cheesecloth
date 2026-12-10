@@ -546,7 +546,8 @@ pub struct ClusterState {
     pub invites: BTreeMap<[u8; 32], Invite>,
     pub proposals: BTreeMap<crate::ProposalId, Proposal>,
     pub next_proposal: u64,
-    /// Recently applied commands, by digest.
+    /// Recently applied commands, by [`Signed::content_digest`], so the same
+    /// command with another signature is still a replay.
     pub recent: BTreeMap<[u8; 32], Applied>,
     /// Time of the last applied command.
     pub now_ms: u64,
@@ -788,7 +789,7 @@ impl ClusterState {
         if body.issued_at_ms.abs_diff(at) > ms(REPLAY_WINDOW) {
             return Err(CommandError::Stale);
         }
-        let digest = req.command.digest();
+        let digest = req.command.content_digest();
         if self.recent.contains_key(&digest) {
             return Err(CommandError::Replay);
         }
@@ -801,9 +802,12 @@ impl ClusterState {
         response
     }
 
-    /// The answer `command` got, if it was applied recently.
+    /// The answer `command` got, if it was applied recently, with this or
+    /// any other signature.
     pub fn applied(&self, command: &SignedCommand) -> Option<&Response> {
-        self.recent.get(&command.digest()).map(|a| &a.response)
+        self.recent
+            .get(&command.content_digest())
+            .map(|a| &a.response)
     }
 
     /// Carries out a command that passed the signature and replay checks.

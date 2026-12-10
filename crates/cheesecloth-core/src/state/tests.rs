@@ -208,6 +208,29 @@ fn non_members_and_replays_are_refused() {
 }
 
 #[test]
+fn a_command_signed_again_is_a_replay() {
+    let a = Node::new();
+    let mut st = genesis(&a);
+    let req = a.cmd(st.cluster_id, 3000, create_invite([1; 32]));
+    let first = st.apply(&req);
+    assert!(first.is_ok());
+
+    // The same command with a second valid signature.
+    let again = Request {
+        at_ms: 3100,
+        command: req.command.signed_again(&a.id, Domain::Command),
+    };
+    assert_ne!(again.command, req.command);
+    let before = st.clone();
+    assert_eq!(st.apply(&again), Err(CommandError::Replay));
+    assert_eq!(st.applied(&again.command), Some(&first));
+    // Only the clock moves.
+    assert_eq!(st.now_ms, 3100);
+    st.now_ms = before.now_ms;
+    assert_eq!(st, before);
+}
+
+#[test]
 fn approvals_gate_joins_and_removals_but_not_leaving() {
     let (a, b, c, d) = (Node::new(), Node::new(), Node::new(), Node::new());
     let mut st = cluster(&a, &[&b, &c]);

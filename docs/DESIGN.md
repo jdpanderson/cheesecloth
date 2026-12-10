@@ -234,8 +234,9 @@ peers' clocks are more than 30 seconds apart. Cheesecloth never sets the
 clock.
 
 Results are kept for 20 minutes, so a retry of the same command gets the
-same result. Running a CLI command again sends a new command. After a
-timeout, the first one may or may not have happened.
+same result. A command is the same if its signer and body are the same,
+whatever its signature. Running a CLI command again sends a new command.
+After a timeout, the first one may or may not have happened.
 
 ## Discovery and resource bounds
 
