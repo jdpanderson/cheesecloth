@@ -18,6 +18,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it and a quorum of voters run the same release. Don't make changes in
   the 10 minutes before an upgrade: such a command could be replayed once
   after it.
+- Dependency updates, including `gotatun` 0.11, `serde` 1.0.230 and
+  `rustls` 0.23.47. With `gotatun` 0.11, the binary no longer contains
+  `curve25519-dalek` 4, which has an advisory for its AVX-512 code
+  (RUSTSEC-2026-0620). Our packages are built with stable Rust, which
+  doesn't build that code, so they were not affected.
 
 ## [0.5.1] - 2026-11-14
 

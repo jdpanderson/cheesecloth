@@ -22,9 +22,15 @@ allow = [
 ]
 # GotaTun (userspace WireGuard) is MPL-2.0, which applies file by file: the
 # binary stays MIT, as long as the packages say where GotaTun's source is.
-# THIRD-PARTY-NOTICES.md does that (see about.toml). Any other MPL crate needs
-# the same review first.
-exceptions = [{ crate = "gotatun", allow = ["MPL-2.0"] }]
+# THIRD-PARTY-NOTICES.md does that (see about.toml). GotaTun publishes its
+# code as four crates from one repository. Any other MPL crate needs the same
+# review first.
+exceptions = [
+    { crate = "gotatun", allow = ["MPL-2.0"] },
+    { crate = "gotatun-crypto", allow = ["MPL-2.0"] },
+    { crate = "gotatun-noise", allow = ["MPL-2.0"] },
+    { crate = "gotatun-packet", allow = ["MPL-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"
