@@ -6306,7 +6306,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 Used by:
-- [if-addrs 0.15.0](https://crates.io/crates/if-addrs/0.15.0)
+- [if-addrs 0.16.0](https://crates.io/crates/if-addrs/0.16.0)
 
 ```text
 Copyright 2018 MaidSafe.net limited.
