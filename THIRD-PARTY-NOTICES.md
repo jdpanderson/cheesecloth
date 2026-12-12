@@ -19,13 +19,14 @@ is available at those links, under the MPL-2.0 terms below.
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
+- [cmov 0.5.4](https://crates.io/crates/cmov/0.5.4)
+- [ctutils 0.4.9](https://crates.io/crates/ctutils/0.4.9)
 - [encoding_rs 0.8.44](https://crates.io/crates/encoding_rs/0.8.44)
 - [lru-slab 0.1.3](https://crates.io/crates/lru-slab/0.1.3)
 - [multiversion_no_op 1.0.0](https://crates.io/crates/multiversion_no_op/1.0.0)
 - [pnyx 0.2.1](https://crates.io/crates/pnyx/0.2.1)
 - [tinyvec 1.13.3](https://crates.io/crates/tinyvec/1.13.3)
 - [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)
-- [zeroize_derive 1.5.0](https://crates.io/crates/zeroize_derive/1.5.0)
 
 ```text
 
@@ -4634,27 +4635,21 @@ limitations under the License.
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [blake2 0.10.6](https://crates.io/crates/blake2/0.10.6)
-- [block-buffer 0.10.4](https://crates.io/crates/block-buffer/0.10.4)
+- [blake2 0.11.0](https://crates.io/crates/blake2/0.11.0)
 - [block-buffer 0.12.2](https://crates.io/crates/block-buffer/0.12.2)
 - [chacha20 0.10.2](https://crates.io/crates/chacha20/0.10.2)
-- [chacha20 0.9.1](https://crates.io/crates/chacha20/0.9.1)
-- [chacha20poly1305 0.10.1](https://crates.io/crates/chacha20poly1305/0.10.1)
-- [cipher 0.4.4](https://crates.io/crates/cipher/0.4.4)
-- [cpufeatures 0.2.17](https://crates.io/crates/cpufeatures/0.2.17)
+- [chacha20poly1305 0.11.0](https://crates.io/crates/chacha20poly1305/0.11.0)
+- [cipher 0.5.2](https://crates.io/crates/cipher/0.5.2)
 - [cpufeatures 0.3.2](https://crates.io/crates/cpufeatures/0.3.2)
-- [crypto-common 0.1.7](https://crates.io/crates/crypto-common/0.1.7)
 - [crypto-common 0.2.2](https://crates.io/crates/crypto-common/0.2.2)
-- [digest 0.10.7](https://crates.io/crates/digest/0.10.7)
 - [digest 0.11.3](https://crates.io/crates/digest/0.11.3)
-- [hmac 0.12.1](https://crates.io/crates/hmac/0.12.1)
+- [hmac 0.13.0](https://crates.io/crates/hmac/0.13.0)
 - [hybrid-array 0.4.16](https://crates.io/crates/hybrid-array/0.4.16)
-- [inout 0.1.4](https://crates.io/crates/inout/0.1.4)
-- [opaque-debug 0.3.1](https://crates.io/crates/opaque-debug/0.3.1)
-- [poly1305 0.8.0](https://crates.io/crates/poly1305/0.8.0)
+- [inout 0.2.6](https://crates.io/crates/inout/0.2.6)
+- [poly1305 0.9.1](https://crates.io/crates/poly1305/0.9.1)
 - [sha2 0.11.3](https://crates.io/crates/sha2/0.11.3)
 - [signature 3.0.0](https://crates.io/crates/signature/3.0.0)
-- [universal-hash 0.5.1](https://crates.io/crates/universal-hash/0.5.1)
+- [universal-hash 0.6.1](https://crates.io/crates/universal-hash/0.6.1)
 
 ```text
                               Apache License
@@ -4864,7 +4859,7 @@ limitations under the License.
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [aead 0.5.2](https://crates.io/crates/aead/0.5.2)
+- [aead 0.6.1](https://crates.io/crates/aead/0.6.1)
 
 ```text
                               Apache License
@@ -5076,7 +5071,6 @@ limitations under the License.
 
 Used by:
 - [rand_core 0.10.1](https://crates.io/crates/rand_core/0.10.1)
-- [rand_core 0.6.4](https://crates.io/crates/rand_core/0.6.4)
 - [rand_core 0.9.5](https://crates.io/crates/rand_core/0.9.5)
 - [rand_pcg 0.10.3](https://crates.io/crates/rand_pcg/0.10.3)
 
@@ -5910,7 +5904,6 @@ Used by:
 - [blake3 1.8.9](https://crates.io/crates/blake3/1.8.9)
 - [constant_time_eq 0.4.2](https://crates.io/crates/constant_time_eq/0.4.2)
 - [constant_time_eq 0.6.2](https://crates.io/crates/constant_time_eq/0.6.2)
-- [fiat-crypto 0.2.9](https://crates.io/crates/fiat-crypto/0.2.9)
 - [fiat-crypto 0.3.0](https://crates.io/crates/fiat-crypto/0.3.0)
 - [indenter 0.3.4](https://crates.io/crates/indenter/0.3.4)
 - [itoa 1.0.19](https://crates.io/crates/itoa/1.0.19)
@@ -6255,7 +6248,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 Used by:
-- [x25519-dalek 2.0.1](https://crates.io/crates/x25519-dalek/2.0.1)
+- [x25519-dalek 3.0.0](https://crates.io/crates/x25519-dalek/3.0.0)
 
 ```text
 Copyright (c) 2017-2021 isis agora lovecruft. All rights reserved.
@@ -6293,7 +6286,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 Used by:
-- [gotatun 0.10.3](https://crates.io/crates/gotatun/0.10.3)
+- [gotatun-crypto 0.1.0](https://crates.io/crates/gotatun-crypto/0.1.0)
+- [gotatun-noise 0.1.0](https://crates.io/crates/gotatun-noise/0.1.0)
+- [gotatun 0.11.0](https://crates.io/crates/gotatun/0.11.0)
 
 ```text
 Copyright (c) 2019 Cloudflare, Inc. All rights reserved.
@@ -6303,26 +6298,6 @@ Redistribution and use in source and binary forms, with or without modification,
     1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
     2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
     3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-```
-
-### BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
-
-Used by:
-- [curve25519-dalek 4.1.3](https://crates.io/crates/curve25519-dalek/4.1.3)
-
-```text
-Copyright (c) <year> <owner>. 
-
-Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
@@ -7932,39 +7907,13 @@ SOFTWARE.
 
 ```
 
-### MIT License (MIT)
-
-Used by:
-- [generic-array 0.14.7](https://crates.io/crates/generic-array/0.14.7)
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015 Bartłomiej Kamiński
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ### Mozilla Public License 2.0 (MPL-2.0)
 
 Used by:
-- [gotatun 0.10.3](https://crates.io/crates/gotatun/0.10.3)
+- [gotatun-crypto 0.1.0](https://crates.io/crates/gotatun-crypto/0.1.0)
+- [gotatun-noise 0.1.0](https://crates.io/crates/gotatun-noise/0.1.0)
+- [gotatun-packet 0.1.0](https://crates.io/crates/gotatun-packet/0.1.0)
+- [gotatun 0.11.0](https://crates.io/crates/gotatun/0.11.0)
 
 ```text
 Mozilla Public License Version 2.0
