@@ -244,6 +244,20 @@ impl<'a> Acceptors<'a> {
         this
     }
 
+    /// Fails at once if acceptor `to` isn't present (see `Node::live`), so
+    /// that a round doesn't ask it. Such an acceptor is usually gone, and a
+    /// request to it would only wait for its timeout. When another proposer
+    /// has taken the round at the other acceptors, this round would wait
+    /// for that timeout before it starts again.
+    fn require_present(&self, to: &NodeId) -> Result<()> {
+        ensure!(
+            self.node.live().contains(to),
+            "{} isn't present: no live node is connected to it",
+            to.short()
+        );
+        Ok(())
+    }
+
     /// Adds the node's agreed state and its proof to the evidence, and
     /// returns the state. The node may learn a newer state during a change
     /// (from another proposer), and the proposer then builds on it, so its
@@ -406,6 +420,7 @@ impl<'a> Acceptors<'a> {
         let requests = value.config.acceptors.iter().map(|to| {
             let v = v.clone();
             async move {
+                self.require_present(to)?;
                 let share = self
                     .node
                     .call::<svc::Verify>(*to, v, super::consensus::REQUEST_TIMEOUT)
@@ -468,6 +483,7 @@ impl Transport<NodeId, ClusterState> for Acceptors<'_> {
         to: &NodeId,
         mut req: Request<NodeId, ClusterState>,
     ) -> Result<Reply<NodeId, ClusterState>, TransportError> {
+        self.require_present(to)?;
         // Always request the accepted body; checking a signed header must not
         // depend on an omitted value supplied by an untrusted peer.
         if let Request::Prepare { have, .. } = &mut req {
