@@ -4409,7 +4409,7 @@ Used by:
 - [ring 0.17.14](https://crates.io/crates/ring/0.17.14)
 - [roxmltree 0.21.3](https://crates.io/crates/roxmltree/0.21.3)
 - [rustix 1.1.6](https://crates.io/crates/rustix/1.1.6)
-- [rustls 0.23.47](https://crates.io/crates/rustls/0.23.47)
+- [rustls 0.23.49](https://crates.io/crates/rustls/0.23.49)
 - [scopeguard 1.2.0](https://crates.io/crates/scopeguard/1.2.0)
 - [signal-hook-registry 1.4.9](https://crates.io/crates/signal-hook-registry/1.4.9)
 - [smallvec 1.16.6](https://crates.io/crates/smallvec/1.16.6)
@@ -5900,7 +5900,7 @@ Apache License
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [aws-lc-sys 0.47.0](https://crates.io/crates/aws-lc-sys/0.47.0)
+- [aws-lc-sys 0.48.0](https://crates.io/crates/aws-lc-sys/0.48.0)
 
 ```text
 Apache License
@@ -6203,7 +6203,7 @@ pub(crate) static GB18030_2022_OVERRIDE_BYTES: [[u8; 2]; 18] = [
 ### BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 Used by:
-- [aws-lc-sys 0.47.0](https://crates.io/crates/aws-lc-sys/0.47.0)
+- [aws-lc-sys 0.48.0](https://crates.io/crates/aws-lc-sys/0.48.0)
 
 ```text
 BSD 3-Clause License
@@ -7003,7 +7003,7 @@ pub(super) mod x86_64;
 ### ISC License (ISC)
 
 Used by:
-- [aws-lc-sys 0.47.0](https://crates.io/crates/aws-lc-sys/0.47.0)
+- [aws-lc-sys 0.48.0](https://crates.io/crates/aws-lc-sys/0.48.0)
 
 ```text
 AWS Libcrypto (AWS-LC)
@@ -7171,7 +7171,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ### ISC License (ISC)
 
 Used by:
-- [aws-lc-rs 1.19.0](https://crates.io/crates/aws-lc-rs/1.19.0)
+- [aws-lc-rs 1.20.0](https://crates.io/crates/aws-lc-rs/1.20.0)
 
 ```text
 Copyright Amazon.com, Inc. or its affiliates.
@@ -7241,7 +7241,7 @@ third-party/chromium/LICENSE.
 ### ISC License (ISC)
 
 Used by:
-- [aws-lc-sys 0.47.0](https://crates.io/crates/aws-lc-sys/0.47.0)
+- [aws-lc-sys 0.48.0](https://crates.io/crates/aws-lc-sys/0.48.0)
 
 ```text
 ISC License
@@ -7901,7 +7901,7 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-- [aws-lc-sys 0.47.0](https://crates.io/crates/aws-lc-sys/0.47.0)
+- [aws-lc-sys 0.48.0](https://crates.io/crates/aws-lc-sys/0.48.0)
 
 ```text
 MIT License
