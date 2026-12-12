@@ -6551,6 +6551,7 @@ pub fn eddsa_digest(signature_r: &[u8], public_key: &[u8], msg: &[u8]) -> digest
 ### ISC License (ISC)
 
 Used by:
+- [untrusted 0.7.1](https://crates.io/crates/untrusted/0.7.1)
 - [untrusted 0.9.0](https://crates.io/crates/untrusted/0.9.0)
 
 ```text

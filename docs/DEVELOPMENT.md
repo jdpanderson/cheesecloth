@@ -154,7 +154,7 @@ cargo xwin clippy --locked --workspace --all-targets \
 ```
 
 Windows tests run only in CI. The arm64 target is checked only by its CI job,
-because ring and blake3 do not cross-build for it with cargo-xwin.
+because blake3 does not cross-build for it with cargo-xwin.
 
 ## Further reading
 
