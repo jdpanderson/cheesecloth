@@ -143,6 +143,24 @@ async fn a_state_learned_during_a_change_can_be_built_on() {
 }
 
 #[tokio::test]
+async fn a_round_does_not_ask_acceptors_that_are_not_present() {
+    // The peer is a member that no live node is connected to. The round
+    // must fail at once, without sending it the request.
+    let h = crate::testing::harness(crate::RelayMode::Never, &[false]).await;
+    let n = &h.node;
+    let peer = *n.agreed().state().others(&n.me).next().unwrap();
+    assert!(!n.live().contains(&peer));
+    let transport = Acceptors::new(n);
+    let prepare = Request::Prepare {
+        config: 0,
+        ballot: ballot(1, n.me),
+        have: None,
+    };
+    let e = transport.call(&peer, prepare).await.unwrap_err();
+    assert!(format!("{e:#}").contains("isn't present"), "{e:#}");
+}
+
+#[tokio::test]
 async fn a_round_asks_for_its_verification_once() {
     let h = crate::testing::harness(crate::RelayMode::Never, &[]).await;
     let n = &h.node;

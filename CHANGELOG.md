@@ -24,6 +24,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (RUSTSEC-2026-0620). Our packages are built with stable Rust, which
   doesn't build that code, so they were not affected.
 
+### Fixed
+
+- A change could take several seconds longer while a voter was offline.
+  When two nodes made changes at the same time, the one that lost the round
+  waited for the offline voter to answer before it tried again. A change now
+  asks only the voters that this node sees as present.
+
 ## [0.5.1] - 2026-11-14
 
 ### Changed
