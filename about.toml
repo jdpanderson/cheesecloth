@@ -31,3 +31,58 @@ license = "MPL-2.0 AND BSD-3-Clause"
 path = "LICENSE-CLOUDFLARE"
 license = "BSD-3-Clause"
 checksum = "6dbef24708bad8c727bd80cca58ba8aa1637cdcb2cc6e9a31ea49235717e9391"
+
+# aws-lc-rs and aws-lc-sys (the TLS crypto) each ship one LICENSE file with
+# several licenses in it, which cargo-about can't split by itself: it would
+# print the generic texts, without the copyright notices. Take each part
+# from its section. aws-lc-sys lists all its copyright notices at the top,
+# and the license texts at the bottom. The notices go with the ISC text.
+# After a version change, check the checksums: a stale one is only a warning,
+# and then the generic texts come back.
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "Copyright Amazon.com, Inc. or its affiliates."
+end = "OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE."
+checksum = "3cc9b9267235c6c73f950b3189f33b3f6d3a6daf6fa07763843edd7a9a8b6b2e"
+
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "AWS Libcrypto (AWS-LC)"
+end = "Code from sources and by authors listed in comments on top of the respective files."
+checksum = "011f012c46e9bb03bf4f20788464fbb737dce89499fae86a53709359c796fbe8"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "ISC License\n-----------\n"
+end = "PERFORMANCE OF THIS SOFTWARE."
+checksum = "44dec10b6577f5726bd40eebd9aec6ce18e09c58df7d233dc493f32a98f73f3a"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+start = "Apache License\nVersion 2.0, January 2004"
+end = "limitations under the License."
+checksum = "ab8d3d39e67a15d767b83f77557f821672c5399e8d6ffe63555b2e34dcbd128f"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+start = "MIT License\n-----------\n"
+end = "SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."
+checksum = "f950f2ead1474b17ec594a32d1483cb39e8fe84f4a3b791727b558f318dae339"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "BSD-3-Clause"
+start = "BSD 3-Clause License\n--------------------\n"
+end = "OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
+checksum = "636ab24d0ebae802ea87599d6ea0aa9466fff495c5be10be483860abba2f98c7"

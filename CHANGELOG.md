@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- QUIC connections between nodes use hybrid post-quantum key exchange
+  (X25519MLKEM768). Traffic recorded now stays private if X25519 is broken
+  later, by a quantum computer or by a new classical attack, while
+  ML-KEM-768 holds. Nodes of older releases still connect, with X25519
+  alone. A later release will stop offering X25519 alone.
+- The TLS crypto library is aws-lc-rs instead of ring. Userspace WireGuard
+  still uses ring. Building for Windows on Arm needs clang-cl, from the
+  C++ Clang tools of Visual Studio.
+
 ## [0.5.1] - 2026-11-14
 
 ### Changed
