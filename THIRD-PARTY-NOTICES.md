@@ -24,7 +24,7 @@ Used by:
 - [multiversion_no_op 1.0.0](https://crates.io/crates/multiversion_no_op/1.0.0)
 - [pnyx 0.2.1](https://crates.io/crates/pnyx/0.2.1)
 - [tinyvec 1.13.3](https://crates.io/crates/tinyvec/1.13.3)
-- [zeroize 1.9.1](https://crates.io/crates/zeroize/1.9.1)
+- [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)
 - [zeroize_derive 1.5.0](https://crates.io/crates/zeroize_derive/1.5.0)
 
 ```text
@@ -750,7 +750,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [tun-rs 2.8.18](https://crates.io/crates/tun-rs/2.8.18)
+- [tun-rs 2.8.21](https://crates.io/crates/tun-rs/2.8.21)
 
 ```text
 
@@ -967,10 +967,12 @@ Used by:
 - [windows-implement 0.60.2](https://crates.io/crates/windows-implement/0.60.2)
 - [windows-interface 0.59.3](https://crates.io/crates/windows-interface/0.59.3)
 - [windows-link 0.1.3](https://crates.io/crates/windows-link/0.1.3)
+- [windows-link 0.101.0](https://crates.io/crates/windows-link/0.101.0)
 - [windows-link 0.2.1](https://crates.io/crates/windows-link/0.2.1)
 - [windows-numerics 0.2.0](https://crates.io/crates/windows-numerics/0.2.0)
 - [windows-result 0.3.4](https://crates.io/crates/windows-result/0.3.4)
 - [windows-strings 0.4.2](https://crates.io/crates/windows-strings/0.4.2)
+- [windows-sys 0.101.0](https://crates.io/crates/windows-sys/0.101.0)
 - [windows-sys 0.52.0](https://crates.io/crates/windows-sys/0.52.0)
 - [windows-sys 0.61.2](https://crates.io/crates/windows-sys/0.61.2)
 - [windows-targets 0.52.6](https://crates.io/crates/windows-targets/0.52.6)
@@ -1193,8 +1195,8 @@ Used by:
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [zerocopy-derive 0.8.63](https://crates.io/crates/zerocopy-derive/0.8.63)
-- [zerocopy 0.8.63](https://crates.io/crates/zerocopy/0.8.63)
+- [zerocopy-derive 0.8.66](https://crates.io/crates/zerocopy-derive/0.8.66)
+- [zerocopy 0.8.66](https://crates.io/crates/zerocopy/0.8.66)
 
 ```text
                                  Apache License
@@ -1827,7 +1829,7 @@ Used by:
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [ipnet 2.12.2](https://crates.io/crates/ipnet/2.12.2)
+- [ipnet 2.12.3](https://crates.io/crates/ipnet/2.12.3)
 
 ```text
                                  Apache License
@@ -2037,10 +2039,11 @@ Used by:
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [clap 4.6.7](https://crates.io/crates/clap/4.6.7)
-- [clap_builder 4.6.7](https://crates.io/crates/clap_builder/4.6.7)
-- [clap_derive 4.6.7](https://crates.io/crates/clap_derive/4.6.7)
-- [clap_lex 1.1.1](https://crates.io/crates/clap_lex/1.1.1)
+- [anstream 1.0.1](https://crates.io/crates/anstream/1.0.1)
+- [clap 4.6.10](https://crates.io/crates/clap/4.6.10)
+- [clap_builder 4.6.10](https://crates.io/crates/clap_builder/4.6.10)
+- [clap_derive 4.6.9](https://crates.io/crates/clap_derive/4.6.9)
+- [clap_lex 1.1.2](https://crates.io/crates/clap_lex/1.1.2)
 
 ```text
                                  Apache License
@@ -2461,14 +2464,13 @@ Used by:
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [anstream 1.0.0](https://crates.io/crates/anstream/1.0.0)
-- [anstyle-parse 1.0.0](https://crates.io/crates/anstyle-parse/1.0.0)
-- [anstyle-query 1.1.5](https://crates.io/crates/anstyle-query/1.1.5)
-- [anstyle-wincon 3.0.11](https://crates.io/crates/anstyle-wincon/3.0.11)
-- [anstyle 1.0.14](https://crates.io/crates/anstyle/1.0.14)
+- [anstyle-parse 1.0.1](https://crates.io/crates/anstyle-parse/1.0.1)
+- [anstyle-query 1.1.6](https://crates.io/crates/anstyle-query/1.1.6)
+- [anstyle-wincon 3.0.12](https://crates.io/crates/anstyle-wincon/3.0.12)
+- [anstyle 1.0.15](https://crates.io/crates/anstyle/1.0.15)
 - [cobs 0.3.0](https://crates.io/crates/cobs/0.3.0)
-- [colorchoice 1.0.5](https://crates.io/crates/colorchoice/1.0.5)
-- [crc32fast 1.5.5](https://crates.io/crates/crc32fast/1.5.5)
+- [colorchoice 1.0.6](https://crates.io/crates/colorchoice/1.0.6)
+- [crc32fast 1.5.6](https://crates.io/crates/crc32fast/1.5.6)
 - [is_terminal_polyfill 1.70.2](https://crates.io/crates/is_terminal_polyfill/1.70.2)
 - [once_cell_polyfill 1.70.2](https://crates.io/crates/once_cell_polyfill/1.70.2)
 
@@ -2681,7 +2683,7 @@ Used by:
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [route_manager 0.2.17](https://crates.io/crates/route_manager/0.2.17)
+- [route_manager 0.2.18](https://crates.io/crates/route_manager/0.2.18)
 
 ```text
                                  Apache License
@@ -4368,10 +4370,10 @@ limitations under the License.
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [ahash 0.8.12](https://crates.io/crates/ahash/0.8.12)
-- [arrayvec 0.7.8](https://crates.io/crates/arrayvec/0.7.8)
+- [ahash 0.8.17](https://crates.io/crates/ahash/0.8.17)
+- [arrayvec 0.7.9](https://crates.io/crates/arrayvec/0.7.9)
 - [async-channel 2.5.0](https://crates.io/crates/async-channel/2.5.0)
-- [async-task 4.7.1](https://crates.io/crates/async-task/4.7.1)
+- [async-task 4.8.0](https://crates.io/crates/async-task/4.8.0)
 - [atomic-waker 1.1.2](https://crates.io/crates/atomic-waker/1.1.2)
 - [base64 0.22.1](https://crates.io/crates/base64/0.22.1)
 - [bitflags 2.13.2](https://crates.io/crates/bitflags/2.13.2)
@@ -4389,7 +4391,7 @@ Used by:
 - [event-listener 5.4.2](https://crates.io/crates/event-listener/5.4.2)
 - [eyre 0.6.14](https://crates.io/crates/eyre/0.6.14)
 - [fastrand 2.5.0](https://crates.io/crates/fastrand/2.5.0)
-- [futures-lite 2.6.1](https://crates.io/crates/futures-lite/2.6.1)
+- [futures-lite 2.7.0](https://crates.io/crates/futures-lite/2.7.0)
 - [heck 0.5.0](https://crates.io/crates/heck/0.5.0)
 - [httparse 1.10.1](https://crates.io/crates/httparse/1.10.1)
 - [js-sys 0.3.107](https://crates.io/crates/js-sys/0.3.107)
@@ -4402,15 +4404,15 @@ Used by:
 - [parking_lot 0.12.5](https://crates.io/crates/parking_lot/0.12.5)
 - [parking_lot_core 0.9.12](https://crates.io/crates/parking_lot_core/0.9.12)
 - [piper 0.2.5](https://crates.io/crates/piper/0.2.5)
-- [postcard 1.1.3](https://crates.io/crates/postcard/1.1.3)
+- [postcard 1.2.0](https://crates.io/crates/postcard/1.2.0)
 - [ring 0.17.14](https://crates.io/crates/ring/0.17.14)
-- [roxmltree 0.21.2](https://crates.io/crates/roxmltree/0.21.2)
+- [roxmltree 0.21.3](https://crates.io/crates/roxmltree/0.21.3)
 - [rustix 1.1.6](https://crates.io/crates/rustix/1.1.6)
-- [rustls 0.23.46](https://crates.io/crates/rustls/0.23.46)
+- [rustls 0.23.47](https://crates.io/crates/rustls/0.23.47)
 - [scopeguard 1.2.0](https://crates.io/crates/scopeguard/1.2.0)
-- [signal-hook-registry 1.4.8](https://crates.io/crates/signal-hook-registry/1.4.8)
-- [smallvec 1.16.5](https://crates.io/crates/smallvec/1.16.5)
-- [socket2 0.6.5](https://crates.io/crates/socket2/0.6.5)
+- [signal-hook-registry 1.4.9](https://crates.io/crates/signal-hook-registry/1.4.9)
+- [smallvec 1.16.6](https://crates.io/crates/smallvec/1.16.6)
+- [socket2 0.6.7](https://crates.io/crates/socket2/0.6.7)
 - [system-configuration-sys 0.6.0](https://crates.io/crates/system-configuration-sys/0.6.0)
 - [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0)
 - [thread_local 1.1.10](https://crates.io/crates/thread_local/1.1.10)
@@ -4634,23 +4636,23 @@ limitations under the License.
 Used by:
 - [blake2 0.10.6](https://crates.io/crates/blake2/0.10.6)
 - [block-buffer 0.10.4](https://crates.io/crates/block-buffer/0.10.4)
-- [block-buffer 0.12.1](https://crates.io/crates/block-buffer/0.12.1)
+- [block-buffer 0.12.2](https://crates.io/crates/block-buffer/0.12.2)
 - [chacha20 0.10.2](https://crates.io/crates/chacha20/0.10.2)
 - [chacha20 0.9.1](https://crates.io/crates/chacha20/0.9.1)
 - [chacha20poly1305 0.10.1](https://crates.io/crates/chacha20poly1305/0.10.1)
 - [cipher 0.4.4](https://crates.io/crates/cipher/0.4.4)
 - [cpufeatures 0.2.17](https://crates.io/crates/cpufeatures/0.2.17)
-- [cpufeatures 0.3.1](https://crates.io/crates/cpufeatures/0.3.1)
+- [cpufeatures 0.3.2](https://crates.io/crates/cpufeatures/0.3.2)
 - [crypto-common 0.1.7](https://crates.io/crates/crypto-common/0.1.7)
 - [crypto-common 0.2.2](https://crates.io/crates/crypto-common/0.2.2)
 - [digest 0.10.7](https://crates.io/crates/digest/0.10.7)
 - [digest 0.11.3](https://crates.io/crates/digest/0.11.3)
 - [hmac 0.12.1](https://crates.io/crates/hmac/0.12.1)
-- [hybrid-array 0.4.15](https://crates.io/crates/hybrid-array/0.4.15)
+- [hybrid-array 0.4.16](https://crates.io/crates/hybrid-array/0.4.16)
 - [inout 0.1.4](https://crates.io/crates/inout/0.1.4)
 - [opaque-debug 0.3.1](https://crates.io/crates/opaque-debug/0.3.1)
 - [poly1305 0.8.0](https://crates.io/crates/poly1305/0.8.0)
-- [sha2 0.11.1](https://crates.io/crates/sha2/0.11.1)
+- [sha2 0.11.3](https://crates.io/crates/sha2/0.11.3)
 - [signature 3.0.0](https://crates.io/crates/signature/3.0.0)
 - [universal-hash 0.5.1](https://crates.io/crates/universal-hash/0.5.1)
 
@@ -5076,7 +5078,7 @@ Used by:
 - [rand_core 0.10.1](https://crates.io/crates/rand_core/0.10.1)
 - [rand_core 0.6.4](https://crates.io/crates/rand_core/0.6.4)
 - [rand_core 0.9.5](https://crates.io/crates/rand_core/0.9.5)
-- [rand_pcg 0.10.2](https://crates.io/crates/rand_pcg/0.10.2)
+- [rand_pcg 0.10.3](https://crates.io/crates/rand_pcg/0.10.3)
 
 ```text
                               Apache License
@@ -5274,7 +5276,7 @@ APPENDIX: How to apply the Apache License to your work.
 Used by:
 - [getrandom 0.2.17](https://crates.io/crates/getrandom/0.2.17)
 - [getrandom 0.3.4](https://crates.io/crates/getrandom/0.3.4)
-- [getrandom 0.4.3](https://crates.io/crates/getrandom/0.4.3)
+- [getrandom 0.4.4](https://crates.io/crates/getrandom/0.4.4)
 - [port-control-client 0.2.2](https://crates.io/crates/port-control-client/0.2.2)
 
 ```text
@@ -5904,29 +5906,29 @@ Apache License
 ### Apache License 2.0 (Apache-2.0)
 
 Used by:
-- [anyhow 1.0.104](https://crates.io/crates/anyhow/1.0.104)
-- [blake3 1.8.7](https://crates.io/crates/blake3/1.8.7)
+- [anyhow 1.0.105](https://crates.io/crates/anyhow/1.0.105)
+- [blake3 1.8.9](https://crates.io/crates/blake3/1.8.9)
 - [constant_time_eq 0.4.2](https://crates.io/crates/constant_time_eq/0.4.2)
+- [constant_time_eq 0.6.2](https://crates.io/crates/constant_time_eq/0.6.2)
 - [fiat-crypto 0.2.9](https://crates.io/crates/fiat-crypto/0.2.9)
 - [fiat-crypto 0.3.0](https://crates.io/crates/fiat-crypto/0.3.0)
 - [indenter 0.3.4](https://crates.io/crates/indenter/0.3.4)
 - [itoa 1.0.19](https://crates.io/crates/itoa/1.0.19)
 - [libc 0.2.191](https://crates.io/crates/libc/0.2.191)
-- [paste 1.0.15](https://crates.io/crates/paste/1.0.15)
-- [pin-project-lite 0.2.17](https://crates.io/crates/pin-project-lite/0.2.17)
+- [pin-project-lite 0.2.19](https://crates.io/crates/pin-project-lite/0.2.19)
 - [portable-atomic 1.15.0](https://crates.io/crates/portable-atomic/1.15.0)
 - [proc-macro2 1.0.107](https://crates.io/crates/proc-macro2/1.0.107)
 - [quote 1.0.47](https://crates.io/crates/quote/1.0.47)
 - [r-efi 5.3.0](https://crates.io/crates/r-efi/5.3.0)
-- [r-efi 6.0.0](https://crates.io/crates/r-efi/6.0.0)
-- [rand 0.10.3](https://crates.io/crates/rand/0.10.3)
+- [r-efi 7.2.0](https://crates.io/crates/r-efi/7.2.0)
+- [rand 0.10.5](https://crates.io/crates/rand/0.10.5)
 - [rand 0.9.5](https://crates.io/crates/rand/0.9.5)
 - [rand_chacha 0.9.0](https://crates.io/crates/rand_chacha/0.9.0)
-- [rustc-hash 2.1.3](https://crates.io/crates/rustc-hash/2.1.3)
-- [serde 1.0.229](https://crates.io/crates/serde/1.0.229)
-- [serde_core 1.0.229](https://crates.io/crates/serde_core/1.0.229)
-- [serde_derive 1.0.229](https://crates.io/crates/serde_derive/1.0.229)
-- [serde_json 1.0.154](https://crates.io/crates/serde_json/1.0.154)
+- [rustc-hash 2.1.4](https://crates.io/crates/rustc-hash/2.1.4)
+- [serde 1.0.230](https://crates.io/crates/serde/1.0.230)
+- [serde_core 1.0.230](https://crates.io/crates/serde_core/1.0.230)
+- [serde_derive 1.0.230](https://crates.io/crates/serde_derive/1.0.230)
+- [serde_json 1.0.157](https://crates.io/crates/serde_json/1.0.157)
 - [simdutf8 0.1.5](https://crates.io/crates/simdutf8/0.1.5)
 - [syn 2.0.119](https://crates.io/crates/syn/2.0.119)
 - [syn 3.0.10](https://crates.io/crates/syn/3.0.10)
@@ -6177,11 +6179,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 Used by:
-- [curve25519-dalek 5.0.0](https://crates.io/crates/curve25519-dalek/5.0.0)
+- [curve25519-dalek 5.1.0](https://crates.io/crates/curve25519-dalek/5.1.0)
 
 ```text
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -6991,7 +6994,7 @@ third-party/chromium/LICENSE.
 ### MIT License (MIT)
 
 Used by:
-- [mio 1.2.5](https://crates.io/crates/mio/1.2.5)
+- [mio 1.2.6](https://crates.io/crates/mio/1.2.6)
 
 ```text
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -7139,7 +7142,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-- [bytes 1.12.1](https://crates.io/crates/bytes/1.12.1)
+- [bytes 1.12.2](https://crates.io/crates/bytes/1.12.2)
 
 ```text
 Copyright (c) 2018 Carl Lerche
@@ -7235,8 +7238,8 @@ THE SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-- [tracing-attributes 0.1.31](https://crates.io/crates/tracing-attributes/0.1.31)
-- [tracing-core 0.1.36](https://crates.io/crates/tracing-core/0.1.36)
+- [tracing-attributes 0.1.32](https://crates.io/crates/tracing-attributes/0.1.32)
+- [tracing-core 0.1.37](https://crates.io/crates/tracing-core/0.1.37)
 - [tracing-log 0.2.0](https://crates.io/crates/tracing-log/0.2.0)
 - [tracing-subscriber 0.3.23](https://crates.io/crates/tracing-subscriber/0.3.23)
 - [tracing 0.1.44](https://crates.io/crates/tracing/0.1.44)
@@ -7569,11 +7572,8 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-- [netlink-packet-core 0.8.2](https://crates.io/crates/netlink-packet-core/0.8.2)
 - [netlink-packet-core 0.9.0](https://crates.io/crates/netlink-packet-core/0.9.0)
 - [netlink-packet-generic 0.5.0](https://crates.io/crates/netlink-packet-generic/0.5.0)
-- [netlink-packet-route 0.25.1](https://crates.io/crates/netlink-packet-route/0.25.1)
-- [netlink-sys 0.8.8](https://crates.io/crates/netlink-sys/0.8.8)
 - [netlink-sys 0.9.0](https://crates.io/crates/netlink-sys/0.9.0)
 
 ```text
@@ -7602,7 +7602,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Used by:
 - [tokio-util 0.7.20](https://crates.io/crates/tokio-util/0.7.20)
-- [tokio 1.54.1](https://crates.io/crates/tokio/1.54.1)
+- [tokio 1.54.2](https://crates.io/crates/tokio/1.54.2)
 
 ```text
 MIT License
@@ -7632,7 +7632,7 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-- [netconfig-rs 0.1.6](https://crates.io/crates/netconfig-rs/0.1.6)
+- [netconfig-rs 0.1.7](https://crates.io/crates/netconfig-rs/0.1.7)
 
 ```text
 MIT License
@@ -7749,7 +7749,7 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-- [tracing-core 0.1.36](https://crates.io/crates/tracing-core/0.1.36)
+- [tracing-core 0.1.37](https://crates.io/crates/tracing-core/0.1.37)
 
 ```text
 The MIT License (MIT)
@@ -7779,7 +7779,7 @@ SOFTWARE.
 ### MIT License (MIT)
 
 Used by:
-- [memchr 2.8.3](https://crates.io/crates/memchr/2.8.3)
+- [memchr 2.8.4](https://crates.io/crates/memchr/2.8.4)
 
 ```text
 The MIT License (MIT)
@@ -7810,7 +7810,8 @@ THE SOFTWARE.
 
 Used by:
 - [nix 0.30.1](https://crates.io/crates/nix/0.30.1)
-- [nix 0.31.3](https://crates.io/crates/nix/0.31.3)
+- [nix 0.31.4](https://crates.io/crates/nix/0.31.4)
+- [nix 0.32.0](https://crates.io/crates/nix/0.32.0)
 
 ```text
 The MIT License (MIT)
