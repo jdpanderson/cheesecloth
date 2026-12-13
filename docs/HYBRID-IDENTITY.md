@@ -90,15 +90,20 @@ streams (32 two-way, 16 one-way) and a smaller window per stream (256 KiB),
 so waiting streams hold little data. One-way streams carry only soft state,
 so they are limited to one soft-state batch.
 
-**D. Send steps, not whole states.** A state on the wire is its hash, the
-steps that lead to it from a state the receiver holds, or the whole state.
-- The receiver rebuilds the state from the steps and checks the hash.
-- A request names the state its sender holds, so the answer can use it.
-- If a receiver doesn't hold the state a request starts from, it says so, and
-  the sender sends the whole state.
-- Every consensus check runs on the rebuilt whole state, as before. A state is
-  named by its hash, so a rebuilt state is the state the sender meant. Only
-  the encoding changes, so the safety argument in
+**D. Send steps, not whole states.** Each state records the step that made
+it: the hash of the state before it, and the command. A message names a
+reference state by its hash, and sends each state as the steps from the
+reference state. It sends a state whole only if it doesn't know the steps.
+- The receiver makes each state again from the steps, with the same replay
+  that checks a step today.
+- A request uses the sender's state as the reference, and so does its answer.
+  A fetch names the state the fetching node holds. Each node keeps its last
+  32 steps to answer it.
+- If a receiver doesn't hold the reference state, it says so, and the sender
+  sends that state whole.
+- Every consensus check runs on the rebuilt whole state, as before. A faulty
+  sender can make a receiver rebuild any state, but it could always send any
+  whole state. So the safety argument in
   [consensus safety](CONSENSUS-SAFETY.md) holds as it is.
 
 **E. Fewer soft-state entries per change.** Only voters publish a new

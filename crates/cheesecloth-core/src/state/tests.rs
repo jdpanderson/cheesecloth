@@ -909,6 +909,38 @@ fn a_recorded_step_checks_out() {
 }
 
 #[test]
+fn a_state_is_rebuilt_from_the_state_before_and_its_step() {
+    let (a, b) = (Node::new(), Node::new());
+    let base = cluster(&a, &[&b]);
+    let invite = a.cmd(base.cluster_id, base.now_ms + 5, create_invite([7; 32]));
+    let refused = b.cmd(
+        base.cluster_id,
+        base.now_ms + 5,
+        Command::ProposeRemove {
+            target: NodeId([9; 32]),
+        },
+    );
+    for next in [
+        stepped(&base, Some(invite.clone())),
+        stepped(&base, Some(refused)),
+        base.reconfigured(),
+    ] {
+        let step = next.step.as_ref().unwrap();
+        assert_eq!(base.rebuild(step), Ok(next.clone()));
+    }
+    // Two steps on.
+    let first = stepped(&base, Some(invite));
+    let second = first.reconfigured();
+    let rebuilt = base.rebuild(first.step.as_ref().unwrap()).unwrap();
+    assert_eq!(rebuilt.rebuild(second.step.as_ref().unwrap()), Ok(second));
+    // A step from another state.
+    assert_eq!(
+        first.rebuild(first.step.as_ref().unwrap()),
+        Err(StepError::OtherBase)
+    );
+}
+
+#[test]
 fn a_made_up_step_is_refused() {
     let (a, b) = (Node::new(), Node::new());
     let base = cluster(&a, &[&b]);

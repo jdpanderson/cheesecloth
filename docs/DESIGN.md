@@ -92,6 +92,11 @@ with its kind, the cluster ID and the sender's clock.
 A request is retried on another route only if it can't have arrived. If the
 reply is lost after it arrived, the result is reported as unknown.
 
+A message with agreed states names a state that the receiver should hold. It
+sends each state as the steps that make it from there, which are much
+smaller. A receiver that doesn't hold that state says so, and the sender
+sends it whole.
+
 ## Membership and approvals
 
 `init` makes a one-member cluster. The founder has no special power after

@@ -1,0 +1,178 @@
+use std::sync::Arc;
+
+use cheesecloth_core::ClusterId;
+use pnyx::Config;
+
+use super::*;
+use crate::node::proof::{Certificate, Header};
+
+/// A first state, and `n` states after it, each one step on.
+fn states(n: usize) -> Vec<ClusterState> {
+    let mut all = vec![ClusterState {
+        now_ms: 1,
+        ..Default::default()
+    }];
+    for _ in 0..n {
+        let next = all.last().unwrap().reconfigured();
+        all.push(next);
+    }
+    all
+}
+
+/// A log of the steps from `states[0]` on, as a node that learned them
+/// all keeps it.
+fn log_of(states: &[ClusterState]) -> Mutex<StepLog> {
+    let mut log = StepLog::default();
+    for pair in states.windows(2) {
+        log.record(&pair[0].hash(), &pair[1].hash(), pair[1].step.as_ref());
+    }
+    Mutex::new(log)
+}
+
+fn steps_of(states: &[ClusterState]) -> Vec<Step> {
+    states.iter().map(|s| s.step.clone().unwrap()).collect()
+}
+
+fn encoder<'a>(reference: &ClusterState, log: &'a Mutex<StepLog>) -> Encoder<'a> {
+    Encoder {
+        reference: reference.hash(),
+        log,
+    }
+}
+
+#[test]
+fn the_log_gives_the_steps_between_two_states() {
+    let s = states(3);
+    let log = log_of(&s).into_inner();
+    let last = s[3].step.as_ref().unwrap();
+    let all = usize::MAX;
+    assert_eq!(log.chain(&s[0].hash(), last, all), Some(steps_of(&s[1..])));
+    assert_eq!(log.chain(&s[1].hash(), last, all), Some(steps_of(&s[2..])));
+    let middle = s[2].step.as_ref().unwrap();
+    assert_eq!(
+        log.chain(&s[0].hash(), middle, all),
+        Some(steps_of(&s[1..3]))
+    );
+    // Not from a state it doesn't know, nor back to an older state.
+    assert_eq!(log.chain(&[9; 32], last, all), None);
+    assert_eq!(log.chain(&s[2].hash(), middle, all), None);
+    // Not past the size limit.
+    assert_eq!(log.chain(&s[0].hash(), last, 10), None);
+}
+
+#[test]
+fn the_log_keeps_only_steps_that_follow_on() {
+    let s = states(3);
+    let mut log = log_of(&s[..3]).into_inner();
+    // The opening of a configuration is the same state: nothing changes.
+    log.record(&s[2].hash(), &s[2].hash(), s[2].step.as_ref());
+    let last = s[2].step.as_ref().unwrap();
+    assert!(log.chain(&s[0].hash(), last, usize::MAX).is_some());
+
+    // A node that missed a step can't give the steps before it.
+    log.record(&s[1].hash(), &s[3].hash(), s[3].step.as_ref());
+    let last = s[3].step.as_ref().unwrap();
+    assert_eq!(log.chain(&s[0].hash(), last, usize::MAX), None);
+    assert_eq!(
+        log.chain(&s[2].hash(), last, usize::MAX),
+        Some(steps_of(&s[3..]))
+    );
+
+    // A state with no step leaves nothing to give.
+    log.record(&s[3].hash(), &[1; 32], None);
+    assert_eq!(log.chain(&s[2].hash(), last, usize::MAX), None);
+}
+
+#[test]
+fn the_log_keeps_the_latest_steps() {
+    let s = states(MAX_STEPS + 2);
+    let log = log_of(&s).into_inner();
+    let last = s.last().unwrap().step.as_ref().unwrap();
+    assert_eq!(log.chain(&s[1].hash(), last, usize::MAX), None);
+    let kept = log.chain(&s[2].hash(), last, usize::MAX).unwrap();
+    assert_eq!(kept.len(), MAX_STEPS);
+}
+
+#[test]
+fn a_state_is_sent_as_the_steps_from_the_reference_state() {
+    let s = states(3);
+    let log = log_of(&s);
+    let decoder = Decoder { reference: &s[1] };
+    let send = |st: &ClusterState| encoder(&s[1], &log).state(st, &st.hash());
+
+    let cases = [
+        (&s[1], Some(0)),
+        (&s[2], Some(1)),
+        // Through the log.
+        (&s[3], Some(2)),
+        // Older than the reference state: no steps lead to it.
+        (&s[0], None),
+    ];
+    for (st, steps) in cases {
+        let wire = send(st);
+        match (&wire, steps) {
+            (WireState::Steps(sent), Some(n)) => assert_eq!(sent.len(), n),
+            (WireState::Full(_), None) => {}
+            _ => panic!("{wire:?} for {steps:?} steps"),
+        }
+        assert_eq!(decoder.state(wire).unwrap(), *st);
+    }
+
+    // Without a log, only the next state is a step away.
+    let empty = Mutex::default();
+    assert!(matches!(
+        encoder(&s[1], &empty).state(&s[3], &s[3].hash()),
+        WireState::Full(_)
+    ));
+}
+
+#[test]
+fn steps_that_are_not_from_the_reference_state_are_refused() {
+    let s = states(MAX_STEPS + 1);
+    let decoder = Decoder { reference: &s[0] };
+    let e = decoder
+        .state(WireState::Steps(steps_of(&s[2..3])))
+        .unwrap_err();
+    assert!(
+        format!("{e:#}").contains("made from another state"),
+        "{e:#}"
+    );
+    let e = decoder
+        .state(WireState::Steps(steps_of(&s[1..])))
+        .unwrap_err();
+    assert!(e.to_string().contains("more than"), "{e}");
+}
+
+#[test]
+fn a_receiver_finds_the_reference_state_if_it_holds_it() {
+    let s = states(1);
+    let value = pnyx::Agreed {
+        version: 1,
+        config: Config {
+            protected: false,
+            number: 0,
+            acceptors: Default::default(),
+        },
+        next: None,
+        value: s[1].clone(),
+    };
+    let learned = Learned {
+        cert: Arc::new(Certificate {
+            verified: false,
+            header: Header::of(ClusterId([7; 32]), &value),
+            ballot: crate::testing::ballot(1, NodeId([1; 32])),
+            sigs: Default::default(),
+        }),
+        chosen: Arc::new(pnyx::Chosen {
+            value,
+            ballot: None,
+        }),
+    };
+    let held = Reference::Held(s[1].hash()).resolve(&learned).unwrap();
+    assert_eq!((&*held.state, held.hash), (&s[1], s[1].hash()));
+    assert!(Reference::Held(s[0].hash()).resolve(&learned).is_none());
+    let sent = Reference::Sent(Box::new(s[0].clone()))
+        .resolve(&learned)
+        .unwrap();
+    assert_eq!((&*sent.state, sent.hash), (&s[0], s[0].hash()));
+}

@@ -241,10 +241,10 @@ pub fn genesis(identity: &Identity, cluster_id: ClusterId, first: &Chosen) -> Ce
 }
 
 /// An agreed state with its proof, and transitions the receiver may need to
-/// check the proof.
+/// check the proof. On the wire, `V` is a `steps::WireState`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Proven {
-    pub chosen: Chosen,
+pub struct Proven<V = ClusterState> {
+    pub chosen: pnyx::Chosen<NodeId, V>,
     pub cert: Certificate,
     pub transitions: Vec<Certificate>,
 }

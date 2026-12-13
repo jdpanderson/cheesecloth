@@ -10,6 +10,7 @@
 //! - `reach`: reachability, the relay role and connections.
 //! - `problem`: reporting lasting failures of repeated work.
 //! - `proof`: proof that a state was agreed.
+//! - `steps`: agreed states on the wire, sent as steps.
 
 pub(crate) mod acceptors;
 mod consensus;
@@ -21,6 +22,7 @@ pub mod proof;
 mod reach;
 pub(crate) mod round;
 mod softsync;
+pub(crate) mod steps;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -43,6 +45,7 @@ use tokio::sync::{Notify, watch};
 
 pub(crate) use consensus::Refused;
 pub use reach::LocalFacts;
+use steps::{Answer, Reference, Relative, WireState};
 
 use crate::{
     Options, RelayMode,
@@ -82,6 +85,8 @@ pub struct Learned {
 /// own acceptor answers it). None of the other locks is held while waiting
 /// for them. `proposer` allows one change at a time.
 ///
+/// `steps` is never held with another of these locks.
+///
 /// `state` is a watch: it's read by cloning the `Arc`s out of it, which takes
 /// no lock that could wait on these, so it may be read while holding one.
 /// It's written only while holding `learning`, as is `transitions`, which is
@@ -100,6 +105,8 @@ pub struct Node {
     pub state: watch::Sender<Learned>,
     /// The transitions this node has checked, to help nodes that are behind.
     transitions: Mutex<proof::Transitions>,
+    /// The steps of the states this node learned, to send states as steps.
+    steps: Mutex<steps::StepLog>,
     /// This node's acceptor. Any member may be named an acceptor.
     acceptor: Arc<tokio::sync::Mutex<StoredAcceptor>>,
     proposer: tokio::sync::Mutex<Proposer<NodeId, ClusterState>>,
@@ -210,6 +217,7 @@ impl Node {
                 cert: Arc::new(cert),
             }),
             transitions: Mutex::new(transitions),
+            steps: Mutex::default(),
             acceptor: Arc::new(tokio::sync::Mutex::new(acceptor)),
             learning: tokio::sync::Mutex::new(()),
             fetching: AtomicBool::new(false),
@@ -349,6 +357,47 @@ impl Node {
         postcard::from_bytes(&bytes).context("decoding the answer")
     }
 
+    /// Sends states as steps from the state with hash `reference` (see
+    /// `steps`).
+    pub(crate) fn encoder(&self, reference: [u8; 32]) -> steps::Encoder<'_> {
+        steps::Encoder {
+            reference,
+            log: &self.steps,
+        }
+    }
+
+    /// Asks `to` for service `S`, with the states in `body` sent as steps
+    /// from `reference`, this node's learned state (see `steps`). If `to`
+    /// doesn't hold that state, asks again with the state itself.
+    pub(crate) async fn call_relative<S, B, T>(
+        &self,
+        to: NodeId,
+        reference: &Learned,
+        body: B,
+        timeout: Duration,
+    ) -> Result<T>
+    where
+        S: Service<Request = Relative<B>, Response = Answer<T>>,
+        Self: Serve<S>,
+        B: Clone,
+    {
+        let held = Relative {
+            reference: Reference::Held(reference.cert.header.state),
+            body: body.clone(),
+        };
+        if let Answer::Done(answer) = self.call::<S>(to, held, timeout).await? {
+            return Ok(answer);
+        }
+        let sent = Relative {
+            reference: Reference::Sent(Box::new(reference.chosen.state().clone())),
+            body,
+        };
+        match self.call::<S>(to, sent, timeout).await? {
+            Answer::Done(answer) => Ok(answer),
+            Answer::Missing => bail!("{} lacks the state sent to it", to.short()),
+        }
+    }
+
     /// Serves a request on the join stream (possibly from a non-member).
     pub fn handle_join(
         self: &Arc<Self>,
@@ -379,8 +428,17 @@ pub(crate) trait Serve<S: Service> {
 }
 
 impl Serve<svc::Paxos> for Node {
-    async fn serve(&self, from: NodeId, request: round::WireRequest) -> Result<PaxosAnswer> {
-        self.handle_wire(from, request).await
+    async fn serve(
+        &self,
+        from: NodeId,
+        request: Relative<round::WireRequest<WireState>>,
+    ) -> Result<Answer<PaxosAnswer<WireState>>> {
+        let learned = self.learned();
+        let Some(held) = request.reference.resolve(&learned) else {
+            return Ok(Answer::Missing);
+        };
+        let answer = self.handle_wire(from, &held, request.body).await?;
+        Ok(Answer::Done(answer))
     }
 }
 
@@ -388,21 +446,48 @@ impl Serve<svc::Verify> for Node {
     async fn serve(
         &self,
         from: NodeId,
-        request: round::Verification,
-    ) -> Result<proof::Certificate> {
-        self.verify_round(from, request).await
+        request: Relative<round::Verification<WireState>>,
+    ) -> Result<Answer<proof::Certificate>> {
+        let learned = self.learned();
+        let Some(held) = request.reference.resolve(&learned) else {
+            return Ok(Answer::Missing);
+        };
+        let v = request.body;
+        let decoder = held.decoder();
+        let v = round::Verification {
+            ballot: v.ballot,
+            value: decoder.agreed(v.value)?,
+            promises: v.promises,
+            base: v.base.map(|b| decoder.proven(b)).transpose()?,
+        };
+        drop(held);
+        Ok(Answer::Done(self.verify_round(from, v).await?))
     }
 }
 
 impl Serve<svc::Fetch> for Node {
-    async fn serve(&self, _from: NodeId, from_config: u64) -> Result<proof::Proven> {
-        Ok(self.proven(from_config))
+    async fn serve(
+        &self,
+        _from: NodeId,
+        request: FetchRequest,
+    ) -> Result<proof::Proven<WireState>> {
+        Ok(self.proven_from(request.from_config, request.held))
     }
 }
 
 impl Serve<svc::State> for Node {
-    async fn serve(&self, _from: NodeId, request: proof::Proven) -> Result<u64> {
-        self.take_state(request).await
+    async fn serve(
+        &self,
+        _from: NodeId,
+        request: Relative<proof::Proven<WireState>>,
+    ) -> Result<Answer<u64>> {
+        let learned = self.learned();
+        let Some(held) = request.reference.resolve(&learned) else {
+            return Ok(Answer::Missing);
+        };
+        let proven = held.decoder().proven(request.body)?;
+        drop(held);
+        Ok(Answer::Done(self.take_state(proven).await?))
     }
 }
 

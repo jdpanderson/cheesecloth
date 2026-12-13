@@ -14,7 +14,11 @@ use pnyx::{Ballot, Request};
 use crate::{
     RelayMode,
     files::Files,
-    node::{Chosen, consensus::Refused},
+    node::{
+        Chosen,
+        consensus::Refused,
+        steps::{Answer, Decoder, Reference, Relative, WireState},
+    },
     proto::*,
     soft::{Observed, SoftState},
     testing::{
@@ -242,10 +246,22 @@ async fn requests_are_dispatched_by_service() {
     assert!(n.handle_join(p, vec![0xff]).await.is_err());
 
     // Any member may fetch the agreed state, with its proof.
-    let from = postcard::to_stdvec(&0u64).unwrap();
-    let bytes = n.handle(p, svc::Fetch::ID, from).await.unwrap();
-    let proven: crate::node::proof::Proven = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!(proven.chosen, *n.agreed());
+    let fetch = FetchRequest {
+        from_config: 0,
+        held: [0; 32],
+    };
+    let bytes = n
+        .handle(p, svc::Fetch::ID, postcard::to_stdvec(&fetch).unwrap())
+        .await
+        .unwrap();
+    let wire: crate::node::proof::Proven<WireState> = postcard::from_bytes(&bytes).unwrap();
+    let agreed = n.agreed();
+    let proven = Decoder {
+        reference: agreed.state(),
+    }
+    .proven(wire)
+    .unwrap();
+    assert_eq!(proven.chosen, *agreed);
     assert!(proven.cert.proves(&proven.chosen));
 
     // A CASPaxos request must come from the node its ballot names.
@@ -259,19 +275,112 @@ async fn requests_are_dispatched_by_service() {
 
 type PaxosRequest = Request<NodeId, ClusterState>;
 
-/// A prepare for `config` at a ballot of `node`, on the wire.
-fn prepare(config: u64, node: NodeId) -> Vec<u8> {
-    let req: PaxosRequest = Request::Prepare {
+/// A prepare for `config` at a ballot of `node`, on the wire, with its
+/// states sent as steps from `reference`.
+fn prepare_from(reference: Reference, config: u64, node: NodeId) -> Vec<u8> {
+    let request = Request::Prepare {
         config,
         ballot: Ballot { counter: 7, node },
         have: None,
     };
-    postcard::to_stdvec(&super::round::WireRequest {
-        request: req,
+    let body = super::round::WireRequest::<WireState> {
+        request,
         proof: None,
         base: None,
-    })
-    .unwrap()
+    };
+    postcard::to_stdvec(&Relative { reference, body }).unwrap()
+}
+
+/// A prepare for `config` at a ballot of `node`, on the wire. A prepare
+/// carries no states, so it may name any reference state.
+fn prepare(config: u64, node: NodeId) -> Vec<u8> {
+    prepare_from(Reference::Sent(Box::default()), config, node)
+}
+
+/// A state one step after the node's, at a ballot of the node.
+fn next_state(n: &super::Node) -> Chosen {
+    let mut next = (*n.agreed()).clone();
+    next.value.version += 1;
+    next.value.value = next.value.value.reconfigured();
+    next.ballot = Some(ballot(1, n.me));
+    next
+}
+
+#[tokio::test]
+async fn an_acceptor_that_lacks_the_reference_state_says_so() {
+    let h = harness(RelayMode::Never, &[false]).await;
+    let (n, p) = (&h.node, h.peers[0].id());
+    let answer = async |reference| {
+        let bytes = n
+            .handle(p, svc::Paxos::ID, prepare_from(reference, 0, p))
+            .await
+            .unwrap();
+        postcard::from_bytes::<Answer<PaxosAnswer<WireState>>>(&bytes).unwrap()
+    };
+    let held = n.learned().cert.header.state;
+    assert!(matches!(
+        answer(Reference::Held(held)).await,
+        Answer::Done(_)
+    ));
+    let other = Reference::Held([9; 32]);
+    assert!(matches!(answer(other).await, Answer::Missing));
+}
+
+#[tokio::test]
+async fn a_receiver_that_lacks_the_reference_state_is_sent_it() {
+    let h = harness(RelayMode::Never, &[false]).await;
+    let n = &h.node;
+    let old = n.learned();
+    let next = next_state(n);
+    h.learn(next.clone()).await.unwrap();
+    // The new state, as one step from the old one, which the node no
+    // longer holds.
+    let body = n.encoder(old.cert.header.state).proven(&n.proven(0));
+    assert!(matches!(&body.chosen.value.value, WireState::Steps(s) if s.len() == 1));
+    let held = Relative {
+        reference: Reference::Held(old.cert.header.state),
+        body: body.clone(),
+    };
+    let t = std::time::Duration::from_secs(5);
+    let answer = n.call::<svc::State>(n.me, held, t).await.unwrap();
+    assert!(matches!(answer, Answer::Missing));
+    let version = n
+        .call_relative::<svc::State, _, _>(n.me, &old, body, t)
+        .await
+        .unwrap();
+    assert_eq!(version, next.value.version);
+}
+
+#[tokio::test]
+async fn a_fetch_gets_the_steps_the_fetching_node_lacks() {
+    let h = harness(RelayMode::Never, &[false]).await;
+    let (n, p) = (&h.node, h.peers[0].id());
+    let first = n.agreed();
+    let mut next = next_state(n);
+    for _ in 0..3 {
+        h.learn(next.clone()).await.unwrap();
+        next = next_state(n);
+    }
+    let fetch = async |held| {
+        let request = FetchRequest {
+            from_config: 0,
+            held,
+        };
+        let bytes = n
+            .handle(p, svc::Fetch::ID, postcard::to_stdvec(&request).unwrap())
+            .await
+            .unwrap();
+        postcard::from_bytes::<crate::node::proof::Proven<WireState>>(&bytes).unwrap()
+    };
+    let wire = fetch(first.state().hash()).await;
+    assert!(matches!(&wire.chosen.value.value, WireState::Steps(s) if s.len() == 3));
+    let decoder = Decoder {
+        reference: first.state(),
+    };
+    assert_eq!(decoder.proven(wire).unwrap().chosen, *n.agreed());
+    // From a state the node knows no steps from: the whole state.
+    let wire = fetch([9; 32]).await;
+    assert!(matches!(&wire.chosen.value.value, WireState::Full(_)));
 }
 
 #[tokio::test]
