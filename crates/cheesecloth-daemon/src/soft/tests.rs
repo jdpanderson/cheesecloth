@@ -52,6 +52,39 @@ fn only_newer_entries_from_members_merge() {
 }
 
 #[test]
+fn entries_that_are_not_newer_are_dropped_before_their_signature_is_checked() {
+    let a = Identity::generate();
+    let mut t = SoftTable::default();
+    assert!(t.merge(entry(&a, 10), |_| true));
+    // A copy, or an older entry, is dropped on its sequence number alone,
+    // even with a broken signature.
+    for seq in [10, 9] {
+        let mut copy = entry(&a, seq);
+        copy.sig = entry(&a, 11).sig;
+        let st = postcard::from_bytes(&copy.body).unwrap();
+        assert!(!t.is_newer(&st, true), "seq {seq}");
+        assert!(!t.merge(copy, |_| true));
+    }
+    // A newer entry's signature is still checked.
+    let mut forged = entry(&a, 12);
+    forged.sig = entry(&a, 13).sig;
+    let st = postcard::from_bytes(&forged.body).unwrap();
+    assert!(t.is_newer(&st, true));
+    assert!(!t.merge(forged, |_| true));
+    assert_eq!(t.get(&a.node_id()).unwrap().seq, 10);
+
+    // For a node that isn't a member, the parked entry counts.
+    let b = Identity::generate();
+    assert!(!t.merge(entry(&b, 20), |_| false));
+    let parked = postcard::from_bytes(&entry(&b, 20).body).unwrap();
+    assert!(!t.is_newer(&parked, false));
+    assert!(
+        t.is_newer(&parked, true),
+        "a member's entry replaces a parked one"
+    );
+}
+
+#[test]
 fn entries_from_unknown_nodes_wait_for_membership() {
     let a = Identity::generate();
     let mut t = SoftTable::default();

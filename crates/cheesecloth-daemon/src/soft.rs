@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cheesecloth_core::{Domain, NodeId, Signed, state::Member};
+use cheesecloth_core::{Domain, NodeId, Signed, state::Member, verify};
 use rand::{Rng, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +134,12 @@ impl SoftTable {
     /// Merges an entry if it's validly signed, from a member and newer than
     /// ours. Returns true if it changed the table. Valid entries from unknown
     /// nodes are parked (see `retry_parked`).
+    ///
+    /// An entry that isn't newer is dropped before its signature is checked,
+    /// which costs far more than the rest. Members pass each new entry on to
+    /// the other relays, so a relay can get the same entry from almost every
+    /// member. Only the node and the sequence number are read from the
+    /// unchecked body, and only to drop the entry.
     pub fn merge(
         &mut self,
         signed: Signed<SoftState>,
@@ -142,23 +148,19 @@ impl SoftTable {
         if signed.body.len() > MAX_ENTRY_BYTES {
             return false;
         }
-        let Ok(st) = signed.open(Domain::SoftState) else {
+        let Ok(st) = postcard::from_bytes::<SoftState>(&signed.body) else {
             return false;
         };
-        if st.node != signed.signer || !st.valid() {
-            return false;
-        }
-        if let Some((cur, _)) = self.entries.get(&st.node)
-            && cur.seq >= st.seq
+        let member = is_member(&st.node);
+        if !self.is_newer(&st, member)
+            || verify(&signed.signer, Domain::SoftState, &signed.body, &signed.sig).is_err()
+            || st.node != signed.signer
+            || !st.valid()
         {
             return false;
         }
-        if !is_member(&st.node) {
-            let newer = self
-                .parked
-                .get(&st.node)
-                .is_none_or(|(seq, _)| *seq < st.seq);
-            if newer && (self.parked.len() < MAX_PARKED || self.parked.contains_key(&st.node)) {
+        if !member {
+            if self.parked.len() < MAX_PARKED || self.parked.contains_key(&st.node) {
                 self.parked.insert(st.node, (st.seq, signed));
             }
             return false;
@@ -166,6 +168,18 @@ impl SoftTable {
         self.parked.remove(&st.node);
         self.entries.insert(st.node, (st, signed));
         true
+    }
+
+    /// Whether `st` is newer than the entry held for its node: the merged
+    /// one, and for a node that isn't a `member`, the parked one.
+    fn is_newer(&self, st: &SoftState, member: bool) -> bool {
+        let merged = self.entries.get(&st.node).map(|(s, _)| s.seq);
+        let parked = self
+            .parked
+            .get(&st.node)
+            .filter(|_| !member)
+            .map(|(seq, _)| *seq);
+        merged.max(parked).is_none_or(|held| held < st.seq)
     }
 
     /// Merges parked entries whose nodes have since become members. Returns the
