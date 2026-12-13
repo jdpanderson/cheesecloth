@@ -352,6 +352,29 @@ async fn a_receiver_that_lacks_the_reference_state_is_sent_it() {
 }
 
 #[tokio::test]
+async fn only_voters_publish_a_new_agreed_version_alone() {
+    let h = harness(RelayMode::Never, &[false]).await;
+    let (n, p) = (&h.node, h.peers[0].id());
+    assert!(n.publish_soft_state().is_some());
+    assert!(n.publish_soft_state().is_none(), "nothing changed");
+    // This node is the only voter.
+    h.learn(next_state(n)).await.unwrap();
+    assert!(n.publish_soft_state().is_some());
+
+    // A change makes p the only voter.
+    let mut closing = next_state(n);
+    let acceptors = BTreeSet::from([p]);
+    closing.value.next = Some(closing.value.config.successor(acceptors, false));
+    h.learn(closing).await.unwrap();
+    assert!(n.publish_soft_state().is_none());
+    // When something else changes, the entry has the new version too.
+    n.facts.lock().control_addrs.push(sa("192.0.2.1:4000"));
+    let mine = n.publish_soft_state().expect("the addresses changed");
+    let version = mine.open(Domain::SoftState).unwrap().version;
+    assert_eq!(version, n.agreed().value.version);
+}
+
+#[tokio::test]
 async fn a_fetch_gets_the_steps_the_fetching_node_lacks() {
     let h = harness(RelayMode::Never, &[false]).await;
     let (n, p) = (&h.node, h.peers[0].id());

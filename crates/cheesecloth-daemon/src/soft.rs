@@ -63,7 +63,9 @@ pub struct SoftState {
     /// (sorted).
     pub observed: Vec<Observed>,
     /// The version of the agreed state this node holds. A node that sees a
-    /// higher one fetches the state from this node.
+    /// higher one fetches the state from this node. A member that isn't a
+    /// voter doesn't publish when only this changed, so its version may be
+    /// behind.
     pub version: u64,
 }
 
@@ -120,6 +122,15 @@ impl SoftState {
             seq: 0,
             ..other.clone()
         }
+    }
+
+    /// Same content, ignoring the publication time and the agreed version.
+    pub fn same_apart_from_version(&self, other: &SoftState) -> bool {
+        SoftState {
+            version: other.version,
+            ..self.clone()
+        }
+        .same_as(other)
     }
 }
 

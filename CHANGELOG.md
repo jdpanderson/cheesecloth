@@ -46,6 +46,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Before, each change sent about five copies of the whole state to each
   voter, and each member fetched the whole state. Upgrade all nodes
   together: nodes of older releases can't read these messages.
+- After a change, only voters publish a new soft-state entry, and members
+  fetch the new state from them. Before, every member published one, and
+  every relay sent each entry to every member.
 
 ### Fixed
 
