@@ -8,6 +8,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Node identities are ML-DSA-65 and ECDSA P-384 keys instead of Ed25519
+  keys. A signature is valid only if both parts are, so it stays secure
+  while either scheme is, including against quantum computers. A node ID is
+  now a hash of the public key. Networks can't be upgraded in place: make
+  the network again with this release. A node that finds a key from an
+  older release says so at start. The control protocol is `cheesecloth/3`.
+- A network has at most `MAX_MEMBERS` members, 256 by default, set when
+  building. The byte limits follow from it. A join past the limit is
+  refused (`network_full`), and so is a join from a build with a lower
+  limit (`unsupported_network`). `config get` shows the limit as
+  `max_members`.
 - A command counts as a replay when its signer and body match a recent
   command, whatever its signature. Before, the same command with a second
   valid signature was applied again. With Ed25519 only the signer can make

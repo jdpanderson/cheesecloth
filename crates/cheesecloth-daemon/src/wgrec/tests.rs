@@ -503,9 +503,10 @@ async fn rejoining_with_a_new_key_still_removes_the_old_key() {
     reconcile(&h.node);
     let new = WgKey([11; 32]);
     member.info.wg_key = new;
-    member.signed_info = h.peers[0]
+    member.info_sig = h.peers[0]
         .identity
-        .seal(cheesecloth_core::Domain::MemberInfo, &member.info);
+        .seal(cheesecloth_core::Domain::MemberInfo, &member.info)
+        .sig;
     restore_member(&h, id, member).await;
     *flaky.fail_remove.lock() = None;
     reconcile(&h.node);

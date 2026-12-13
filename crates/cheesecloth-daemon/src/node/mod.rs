@@ -193,6 +193,10 @@ impl Node {
             .with_context(unreadable)?;
         cert.check_proves(cluster_id, &learned, proof::Trust::SelfCertified, None)
             .context("the saved consensus state does not match the cluster record")?;
+        learned
+            .state()
+            .fits_this_build()
+            .map_err(anyhow::Error::msg)?;
         // Transitions only help other nodes catch up: losing them is no
         // reason not to start.
         let transitions = proof::Transitions::load(&files.transitions()).unwrap_or_else(|e| {
@@ -513,9 +517,10 @@ impl Node {
             // members, and take in entries that arrived before a new
             // member's join reached us.
             let merged = {
+                let agreed = self.agreed();
                 let mut table = self.soft.lock();
-                table.prune(|n| self.is_member(n));
-                table.retry_parked(|n| self.is_member(n))
+                table.prune(|n| agreed.state().is_member(n));
+                table.retry_parked(agreed.state())
             };
             if !merged.is_empty() {
                 self.wake.notify_one();

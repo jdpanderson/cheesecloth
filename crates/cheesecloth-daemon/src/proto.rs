@@ -125,6 +125,9 @@ pub enum JoinMessage {
     Redeem {
         secret: [u8; 32],
         info: Signed<MemberInfo>,
+        /// The joining node's `MAX_MEMBERS`. A node built with a lower limit
+        /// than the network's can't take part in it.
+        max_members: u16,
     },
     /// Check on a join waiting for approvals.
     Status {
@@ -160,6 +163,13 @@ pub enum JoinRefusal {
     /// The members rejected the join, or its proposal expired.
     #[error("the join was rejected or expired")]
     RejectedOrExpired,
+    /// The joining node's build supports fewer members than the network may
+    /// have. Nothing was submitted, so the invite is still valid.
+    #[error(
+        "the network may have {network} members, but the joining node supports at most \
+         {joiner}: build it with a larger MAX_MEMBERS"
+    )]
+    TooManyMembers { network: u16, joiner: u16 },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

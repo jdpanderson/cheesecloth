@@ -91,7 +91,7 @@ pub async fn harness_with(
         control_addrs: vec![net.local_addr().unwrap()],
         wg_port: HARNESS_WG_PORT,
         relay: relay == RelayMode::Always,
-        ..member_info(identity.node_id(), "me")
+        ..member_info(&identity, "me")
     };
     let peers: Vec<Peer> = relays
         .iter()
@@ -101,7 +101,7 @@ pub async fn harness_with(
             let info = MemberInfo {
                 control_addrs: vec![format!("192.0.2.{}:51821", i + 2).parse().unwrap()],
                 relay: *relay,
-                ..member_info(identity.node_id(), &format!("peer{i}"))
+                ..member_info(&identity, &format!("peer{i}"))
             };
             Peer { identity, info }
         })
@@ -193,7 +193,8 @@ impl Harness {
         let p = &self.peers[i];
         let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let signed = soft_entry(&p.identity, SoftState { seq, ..state });
-        assert!(self.node.soft.lock().merge(signed, |_| true));
+        let agreed = self.node.agreed();
+        assert!(self.node.soft.lock().merge(signed, agreed.state()));
     }
 }
 
@@ -239,11 +240,13 @@ pub fn soft_entry(id: &Identity, state: SoftState) -> cheesecloth_core::Signed<S
     )
 }
 
-/// A member record's contents for `node`, called `name`: a WireGuard key
-/// made from the ID, no addresses, the default port, not a relay.
-pub fn member_info(node: NodeId, name: &str) -> MemberInfo {
+/// A member record's contents for `identity`, called `name`: a WireGuard
+/// key made from the ID, no addresses, the default port, not a relay.
+pub fn member_info(identity: &Identity, name: &str) -> MemberInfo {
+    let node = identity.node_id();
     MemberInfo {
         node_id: node,
+        key: identity.public_key().clone(),
         wg_key: WgKey(node.0),
         name: name.into(),
         control_addrs: vec![],
@@ -253,14 +256,18 @@ pub fn member_info(node: NodeId, name: &str) -> MemberInfo {
 }
 
 /// A member record for `node`, for tests that need only the record. The
-/// first byte of the ID gives its name and address. Its signature is by
-/// another key.
+/// first byte of the ID gives its name and address. Its key and signature
+/// are another node's.
 pub fn member_record(node: NodeId, permissions: Permissions) -> Member {
     let identity = Identity::generate();
     let i = node.0[0];
-    let info = member_info(node, &format!("m{i}"));
+    let info = MemberInfo {
+        node_id: node,
+        wg_key: WgKey(node.0),
+        ..member_info(&identity, &format!("m{i}"))
+    };
     Member {
-        signed_info: identity.seal(Domain::MemberInfo, &info),
+        info_sig: identity.seal(Domain::MemberInfo, &info).sig,
         info,
         ipv4: std::net::Ipv4Addr::new(100, 64, 0, i),
         added_at_ms: 0,
@@ -268,6 +275,18 @@ pub fn member_record(node: NodeId, permissions: Permissions) -> Member {
         approved_by: vec![],
         permissions,
     }
+}
+
+/// A state whose members are `ids`, each with its own key in its record,
+/// for checks that look keys up in a state.
+pub fn members_of<'a>(ids: impl IntoIterator<Item = &'a Identity>) -> ClusterState {
+    let mut st = ClusterState::default();
+    for id in ids {
+        let mut m = member_record(id.node_id(), Permissions::ALL);
+        m.info = member_info(id, "m");
+        st.members.insert(id.node_id(), m);
+    }
+    st
 }
 
 /// A certificate for `header` at `ballot` with the signatures of all of

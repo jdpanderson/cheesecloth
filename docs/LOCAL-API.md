@@ -444,7 +444,7 @@ The cluster settings.
 ```
 
 ```json config
-{"approvals_required":0,"acceptors":5,"strict_security":false,"buffer_nodes":0,"catch_up_days":7,"ipv4_range":"100.80.11.0/24","ipv6_prefix":"fdcc:61c2:cb8b::/48"}
+{"approvals_required":0,"acceptors":5,"strict_security":false,"buffer_nodes":0,"catch_up_days":7,"max_members":256,"ipv4_range":"100.80.11.0/24","ipv6_prefix":"fdcc:61c2:cb8b::/48"}
 ```
 
 ### `stop`
@@ -485,6 +485,7 @@ Codes from the daemon:
 | `members_unreachable` | `join` reached no member listed in the token. |
 | `join_unconfirmed` | A member got the join request, but its answer was lost. The invite may have been used: check with a member before asking for another. |
 | `join_rejected` | The members rejected the join, or its proposal expired. |
+| `unsupported_network` | The network may have more members than this build supports (see `MAX_MEMBERS`). |
 | `join_refused` | A member refused the join for a reason without a code. |
 | `ambiguous_node` | `remove` names several members; give more of the node ID. |
 | `remove_self` | `remove` names this node; use `leave`. |
@@ -511,6 +512,7 @@ Codes from the daemon:
 | `own_removal` | A member can't approve or reject its own removal. |
 | `already_approved` | This member already approved the proposal. |
 | `range_full` | No overlay IPv4 address is left in the cluster's range. |
+| `network_full` | The network has its most members. |
 | `invalid_setting` | A setting name or value is not valid. |
 | `invalid_member` | A member record is not valid. |
 | `operation_failed` | An operation failed, such as a network, disk or interface step, and has no more precise code. The message says what. |

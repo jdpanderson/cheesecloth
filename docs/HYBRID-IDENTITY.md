@@ -1,6 +1,6 @@
 # Hybrid identity
 
-Status: planned. This covers the move from Ed25519 node identities to
+Status: done. This covers the move from Ed25519 node identities to
 ML-DSA-65 + P-384, and the changes that let a network of 256 members carry
 the larger keys.
 
@@ -52,23 +52,42 @@ Not covered:
 - A joiner's key is in its signed member info, inside its join command. The
   founder's key is in the genesis command.
 - A member record no longer stores its info twice (as `info` and inside
-  `signed_info`). This saves one public key per member.
+  `signed_info`). This saves one public key per member. A record must be
+  encoded as Postcard encodes it, so its signature can be checked again from
+  the stored record.
+- A key may come from any state, even one not checked yet. Each check is for
+  a node ID, and a key counts only for the node whose ID is its hash.
+- The agreed state keeps the key of a removed member for `catch_up_days`,
+  and a day more for clock differences. Removing an acceptor closes its
+  configuration, and a node that catches up checks the transitions that
+  acceptor signed. At most `MAX_MEMBERS` such keys are kept. A removed
+  member's key gives it no rights.
+- A certificate is checked with the keys of the state it is about, then the
+  keys of the checking node's own state. Transitions carry no state, so they
+  are checked with the keys of the state being caught up to, and of the
+  node's own state.
+- Soft-state entries are checked with the keys of members. An entry from a
+  node that isn't a member yet waits unchecked, and is checked when the node
+  becomes a member.
 - TLS uses the composite public key as the raw public key, and signs the
   handshake with a private-use signature scheme. Our TLS verifiers check it.
 
 ## Size limits
 
-- `MAX_MEMBERS`, 256 by default, sets every byte limit: the agreed state,
-  messages, proofs and soft state.
+- `MAX_MEMBERS`, 256 by default, sets the byte limits. The agreed state may
+  be 10 KiB per member (2.5 MiB). A message may hold two states, 1 MiB of
+  transitions and 1 MiB more (7 MiB).
 - The state machine refuses a join past the limit with a clear error.
-- The genesis command records the limit. A node built with a lower limit
-  refuses to join or start, so a mixed network fails at once, not later.
+- The genesis command records the limit. A joining node sends its own
+  limit, and a member refuses the join if it's lower, before anything
+  changes. A node also refuses to start with a network whose limit is over
+  its own.
 
 | Members | Agreed state | Disk, voter |
 | --- | --- | --- |
 | 50 | 0.3 MB | 3 MB |
 | 128 | 0.7 MB | 5 MB |
-| 256 | 1.5 MB | 10 MB |
+| 256 | 1.5 MB, and up to 0.5 MB of removed members' keys | 10 MB |
 
 ## Scaling changes
 
@@ -114,14 +133,15 @@ every relay sent each entry to every member.
 ## Costs at 256 members
 
 These are estimates from the code and measured signing times, for one change
-with 7 voters and 3 relays.
+with 7 voters and 3 relays. The memory estimate counts the 7 MiB message
+limit of the new identity.
 
 | | Before A–E | After A–E |
 | --- | --- | --- |
 | Proposer upload | 51 MB | about 1.5 MB |
 | Relay upload | 390 MB | about 10 MB |
 | CPU per relay | 8.5 s | under 0.1 s |
-| Memory, worst case from one faulty member | 1 GiB | under 80 MiB |
+| Memory, worst case from one faulty member | 1 GiB | under 110 MiB |
 
 ## Compatibility
 

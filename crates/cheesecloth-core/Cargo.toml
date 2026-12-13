@@ -11,9 +11,9 @@ readme.workspace = true
 publish.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
 blake3.workspace = true
 data-encoding.workspace = true
-ed25519-dalek.workspace = true
 ipnet.workspace = true
 postcard.workspace = true
 rand.workspace = true
@@ -31,8 +31,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-# For tests that sign the same bytes again with another nonce.
-ed25519-dalek = { workspace = true, features = ["digest", "hazmat"] }
 serde_json.workspace = true
 tempfile.workspace = true
 

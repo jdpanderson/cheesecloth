@@ -25,7 +25,7 @@ use parking_lot::Mutex;
 use pnyx::{Reply, Request};
 use serde::{Deserialize, Serialize};
 
-use super::{Agreed, Chosen, Learned, consensus::MAX_STATE_BYTES, proof::Proven};
+use super::{Agreed, Chosen, Learned, proof::Proven};
 use crate::proto::PaxosAnswer;
 
 /// The most steps that one state is sent as, and that a node keeps (see
@@ -137,10 +137,11 @@ impl Encoder<'_> {
             Some(step) if step.from == self.reference => Some(vec![step.clone()]),
             // No larger than the state may be, so a message with steps is
             // no larger than one with the state.
-            Some(step) => self
-                .log
-                .lock()
-                .chain(&self.reference, step, MAX_STATE_BYTES),
+            Some(step) => self.log.lock().chain(
+                &self.reference,
+                step,
+                cheesecloth_core::state::MAX_STATE_BYTES,
+            ),
             None => None,
         };
         steps.map_or_else(|| WireState::Full(Box::new(st.clone())), WireState::Steps)

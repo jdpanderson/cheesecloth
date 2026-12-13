@@ -1,15 +1,18 @@
+use data_encoding::HEXLOWER;
+
 use super::*;
 
 #[test]
 fn signatures_are_domain_separated() {
     let id = Identity::generate();
+    let key = id.public_key();
     let sealed = id.seal(Domain::Command, &42u32);
-    assert_eq!(sealed.open(Domain::Command).unwrap(), 42);
-    assert!(sealed.open(Domain::Forwarded).is_err());
+    assert_eq!(sealed.open(Domain::Command, key).unwrap(), 42);
+    assert!(sealed.open(Domain::Forwarded, key).is_err());
 
     let mut forged = sealed.clone();
     forged.body = postcard::to_stdvec(&43u32).unwrap();
-    assert!(forged.open(Domain::Command).is_err());
+    assert!(forged.open(Domain::Command, key).is_err());
 }
 
 #[test]
@@ -31,17 +34,55 @@ fn envelopes_compare_and_hash_by_content() {
         sig: wrong.sig,
         _marker: std::marker::PhantomData,
     };
-    assert!(matches!(wrong.open(Domain::Command), Err(Error::Parse(_))));
+    assert!(matches!(
+        wrong.open(Domain::Command, id.public_key()),
+        Err(Error::Parse(_))
+    ));
 }
 
 #[test]
-fn a_non_key_signer_fails_verification() {
+fn a_signature_checks_only_with_the_signers_key() {
+    let (id, other) = (Identity::generate(), Identity::generate());
+    let sealed = id.seal(Domain::Command, &1u8);
+    let check = |signer: &NodeId, key: &PublicKey| {
+        verify(signer, key, Domain::Command, &sealed.body, &sealed.sig)
+    };
+    assert!(check(&id.node_id(), id.public_key()).is_ok());
+    // Another node's key, given as the signer's or as its own.
+    assert!(sealed.open(Domain::Command, other.public_key()).is_err());
+    assert!(check(&id.node_id(), other.public_key()).is_err());
+    assert!(check(&other.node_id(), other.public_key()).is_err());
+    // The signer's key, given for another node.
+    assert!(check(&other.node_id(), id.public_key()).is_err());
+    let mut claimed = sealed.clone();
+    claimed.signer = other.node_id();
+    assert!(claimed.open(Domain::Command, id.public_key()).is_err());
+    // Bytes that aren't a key.
+    let bogus = PublicKey::from_bytes(&[0xff; PUBLIC_KEY_LEN]).unwrap();
+    assert!(check(&bogus.node_id(), &bogus).is_err());
+    assert!(PublicKey::from_bytes(&[0; 32]).is_err());
+}
+
+/// A signature is valid only if both of its parts are, so it holds while
+/// either scheme does.
+#[test]
+fn both_parts_of_a_signature_must_be_valid() {
     let id = Identity::generate();
-    let sig = id.sign(Domain::Command, b"x");
-    // Not a valid ed25519 point.
-    let bogus = NodeId([0xff; 32]);
-    assert!(verify(&bogus, Domain::Command, b"x", &sig).is_err());
-    assert!(verify(&id.node_id(), Domain::Command, b"x", &sig).is_ok());
+    let key = id.public_key();
+    let a = id.sign(Domain::Command, b"a");
+    let b = id.sign(Domain::Command, b"b");
+    let me = id.node_id();
+    assert!(verify(&me, key, Domain::Command, b"a", &a).is_ok());
+    let (a_mldsa, a_ecdsa) = a.as_bytes().split_at(MLDSA_SIGNATURE_LEN);
+    let (b_mldsa, b_ecdsa) = b.as_bytes().split_at(MLDSA_SIGNATURE_LEN);
+    // Each part, taken from a signature of other bytes.
+    for mixed in [[a_mldsa, b_ecdsa].concat(), [b_mldsa, a_ecdsa].concat()] {
+        let mixed = Signature::from_bytes(mixed).unwrap();
+        assert!(verify(&me, key, Domain::Command, b"a", &mixed).is_err());
+    }
+    // Lengths that can't be a signature don't decode.
+    assert!(Signature::from_bytes(a_mldsa.to_vec()).is_err());
+    assert!(Signature::from_bytes(vec![0; MAX_SIGNATURE_LEN + 1]).is_err());
 }
 
 #[test]
@@ -55,48 +96,58 @@ fn keys_are_created_once_and_reloaded() {
     std::fs::write(&path, b"short").unwrap();
     let err = Identity::load_or_create(&path).err().unwrap();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    // A key from a release before this scheme says so.
+    std::fs::write(&path, [7; 32]).unwrap();
+    let err = Identity::load_or_create(&path).err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("older release"), "{err}");
     // A directory in the way is some other I/O error, passed through.
     assert!(Identity::load_or_create(dir.path()).is_err());
 }
 
+/// A private key made once by `Identity::generate_secret`.
+const SECRET: &str = "83beffc2343e9310af0050a1a560ac2591328b7dc2c08f45d57d0ecde6af051e\
+     3081a40201010430d5a485fde268906f8983282819e47f8242501a21bd357c4c\
+     ea0d32fd317849a29ad970a37a4c511a5b0976c7f52a9adea00706052b810400\
+     22a16403620004212f4b34d889021bfc7770a9c2043a4fe77440176e2fd04c34\
+     f9b11a224c4cd633d16de295c20d7b12d2a33c067f596868acc97cb1e085e4ed\
+     f99419f589b0cf91addf9b117b87cac43cfadc14c335ebc6c7103fac72dc586f\
+     b5878c29794425";
+
+fn golden_identity() -> Identity {
+    Identity::from_secret(&HEXLOWER.decode(SECRET.as_bytes()).unwrap()).unwrap()
+}
+
 /// Keys, signatures and envelopes are stored on disk and sent between nodes,
-/// so their bytes must never change, even with a new ed25519 library.
+/// so their bytes must never change, even with a new crypto library.
 #[test]
-fn signed_envelopes_keep_their_bytes() {
-    let id = Identity::from_secret([7; 32]);
-    let sealed = id.seal(Domain::Command, &42u32);
-    let golden = data_encoding::HEXLOWER
-        .decode(
-            b"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c\
-              012a\
-              60b522dbae1c2e3896b9781e31a0c4fd558bb38939e389b41c06877f15ed3a8b\
-              1a669fad3acfcf8835e23903ba07c77d848d7d3eaaa63099dcbc1b42028a9705",
-        )
-        .unwrap();
-    assert_eq!(postcard::to_stdvec(&sealed).unwrap(), golden);
+fn keys_and_envelopes_keep_their_bytes() {
+    let id = golden_identity();
+    assert_eq!(
+        HEXLOWER.encode(&id.node_id().0),
+        "49eaf228819a624209dffb9d0f52bf474d8f1bdbf06429cefe7ef3b6e330442d"
+    );
+    // An envelope `id` sealed once. Signing is randomized, so a new one has
+    // another signature, but this one must stay valid.
+    let hex: String = include_str!("envelope.hex").split_whitespace().collect();
+    let golden = HEXLOWER.decode(hex.as_bytes()).unwrap();
     let decoded: Signed<u32> = postcard::from_bytes(&golden).unwrap();
-    assert_eq!(decoded, sealed);
-    assert_eq!(decoded.open(Domain::Command).unwrap(), 42);
+    assert_eq!(decoded.open(Domain::Command, id.public_key()).unwrap(), 42);
+    assert_eq!(postcard::to_stdvec(&decoded).unwrap(), golden);
+    // A new envelope has the same bytes up to the signature: the signer and
+    // the body, each with its length.
+    let sealed = postcard::to_stdvec(&id.seal(Domain::Command, &42u32)).unwrap();
+    assert_eq!(sealed[..34], golden[..34]);
     // A signature that is cut short doesn't decode.
     assert!(postcard::from_bytes::<Signed<u32>>(&golden[..golden.len() - 1]).is_err());
 }
 
 impl<T> Signed<T> {
-    /// The same signer and body with a second valid signature, made by `id`
-    /// with another nonce. A signer can always make one, and with some
-    /// schemes, such as ECDSA, anyone can.
+    /// The same signer and body with a second valid signature, made by `id`.
+    /// Signing is randomized, so signing again makes another signature.
     pub(crate) fn signed_again(&self, id: &Identity, domain: Domain) -> Signed<T> {
-        use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
-
         assert_eq!(id.node_id(), self.signer, "only the signer signs again");
-        let mut key = ExpandedSecretKey::from(&id.secret());
-        key.hash_prefix[0] ^= 1;
-        let message = domain.message(&self.body);
-        let sig = raw_sign::<ed25519_dalek::Sha512>(&key, &message, &id.signing.verifying_key());
-        Signed {
-            sig: Signature(sig),
-            ..self.clone()
-        }
+        Signed::from_parts(self.signer, self.body.clone(), id.sign(domain, &self.body))
     }
 }
 
@@ -106,7 +157,7 @@ fn content_digests_leave_out_the_signature() {
     let a = id.seal(Domain::Command, &1u8);
     let again = a.signed_again(&id, Domain::Command);
     assert_ne!(a.sig, again.sig);
-    assert_eq!(again.open(Domain::Command).unwrap(), 1);
+    assert_eq!(again.open(Domain::Command, id.public_key()).unwrap(), 1);
     assert_ne!(a.digest(), again.digest());
     assert_eq!(a.content_digest(), again.content_digest());
 
@@ -121,9 +172,9 @@ fn content_digests_leave_out_the_signature() {
 /// node of a release must compute the same bytes.
 #[test]
 fn content_digests_keep_their_bytes() {
-    let sealed = Identity::from_secret([7; 32]).seal(Domain::Command, &42u32);
+    let sealed = golden_identity().seal(Domain::Command, &42u32);
     assert_eq!(
-        data_encoding::HEXLOWER.encode(&sealed.content_digest()),
-        "eb2fc672fcb5d3b9e889df21fe98e93b8e12b1cad97ab5cfa9bdb304a3962878"
+        HEXLOWER.encode(&sealed.content_digest()),
+        "a305e7ad3d44f594fd0d2a2a9323f2227e3ea119d3623e7281cba99ff7498b76"
     );
 }

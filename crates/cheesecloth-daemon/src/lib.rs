@@ -38,7 +38,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use cheesecloth_core::{ClusterId, Identity, NodeId};
+use cheesecloth_core::{ClusterId, Identity, NodeId, PublicKey};
 use cheesecloth_net::{BoxFuture, Net, NetOptions};
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::Notify;
@@ -235,6 +235,12 @@ impl cheesecloth_net::Directory for Callbacks {
 
     fn is_member(&self, node: &NodeId) -> bool {
         self.node().is_some_and(|n| n.is_member(node))
+    }
+
+    fn member_key(&self, node: &NodeId) -> Option<PublicKey> {
+        let node_state = self.node()?.agreed();
+        let member = node_state.state().members.get(node)?;
+        Some(member.info.key.clone())
     }
 
     fn is_relay(&self, node: &NodeId) -> bool {

@@ -1,6 +1,11 @@
 use super::*;
-use crate::testing::{member_record, soft_entry};
+use crate::testing::{member_record, members_of, soft_entry};
 use cheesecloth_core::{Identity, state::Permissions};
+
+/// An agreed state with no members.
+fn nobody() -> ClusterState {
+    ClusterState::default()
+}
 
 /// Member records for `ids`, with `permissions`.
 fn members<'a>(
@@ -31,11 +36,12 @@ fn entry(id: &Identity, seq: u64) -> Signed<SoftState> {
 #[test]
 fn only_newer_entries_from_members_merge() {
     let a = Identity::generate();
+    let st = members_of([&a]);
     let mut t = SoftTable::default();
-    assert!(t.merge(entry(&a, 10), |_| true));
-    assert!(!t.merge(entry(&a, 10), |_| true), "same entry again");
-    assert!(!t.merge(entry(&a, 5), |_| true), "older entry");
-    assert!(t.merge(entry(&a, 11), |_| true));
+    assert!(t.merge(entry(&a, 10), &st));
+    assert!(!t.merge(entry(&a, 10), &st), "same entry again");
+    assert!(!t.merge(entry(&a, 5), &st), "older entry");
+    assert!(t.merge(entry(&a, 11), &st));
 
     // Someone else's key can't publish a's entry.
     let b = Identity::generate();
@@ -47,15 +53,16 @@ fn only_newer_entries_from_members_merge() {
             ..Default::default()
         },
     );
-    assert!(!t.merge(forged, |_| true));
+    assert!(!t.merge(forged, &members_of([&a, &b])));
     assert_eq!(t.get(&a.node_id()).unwrap().seq, 11);
 }
 
 #[test]
 fn entries_that_are_not_newer_are_dropped_before_their_signature_is_checked() {
     let a = Identity::generate();
+    let members = members_of([&a]);
     let mut t = SoftTable::default();
-    assert!(t.merge(entry(&a, 10), |_| true));
+    assert!(t.merge(entry(&a, 10), &members));
     // A copy, or an older entry, is dropped on its sequence number alone,
     // even with a broken signature.
     for seq in [10, 9] {
@@ -63,19 +70,19 @@ fn entries_that_are_not_newer_are_dropped_before_their_signature_is_checked() {
         copy.sig = entry(&a, 11).sig;
         let st = postcard::from_bytes(&copy.body).unwrap();
         assert!(!t.is_newer(&st, true), "seq {seq}");
-        assert!(!t.merge(copy, |_| true));
+        assert!(!t.merge(copy, &members));
     }
     // A newer entry's signature is still checked.
     let mut forged = entry(&a, 12);
     forged.sig = entry(&a, 13).sig;
     let st = postcard::from_bytes(&forged.body).unwrap();
     assert!(t.is_newer(&st, true));
-    assert!(!t.merge(forged, |_| true));
+    assert!(!t.merge(forged, &members));
     assert_eq!(t.get(&a.node_id()).unwrap().seq, 10);
 
     // For a node that isn't a member, the parked entry counts.
     let b = Identity::generate();
-    assert!(!t.merge(entry(&b, 20), |_| false));
+    assert!(!t.merge(entry(&b, 20), &members));
     let parked = postcard::from_bytes(&entry(&b, 20).body).unwrap();
     assert!(!t.is_newer(&parked, false));
     assert!(
@@ -88,13 +95,41 @@ fn entries_that_are_not_newer_are_dropped_before_their_signature_is_checked() {
 fn entries_from_unknown_nodes_wait_for_membership() {
     let a = Identity::generate();
     let mut t = SoftTable::default();
-    assert!(!t.merge(entry(&a, 10), |_| false));
+    assert!(!t.merge(entry(&a, 10), &nobody()));
     assert!(t.get(&a.node_id()).is_none());
-    assert!(t.retry_parked(|_| false).is_empty());
-    assert_eq!(t.retry_parked(|_| true).len(), 1);
+    assert!(t.retry_parked(&nobody()).is_empty());
+    assert_eq!(t.retry_parked(&members_of([&a])).len(), 1);
     assert_eq!(t.get(&a.node_id()).unwrap().seq, 10);
     t.prune(|_| false);
     assert!(t.get(&a.node_id()).is_none());
+}
+
+/// Only a member's key is known, so a parked entry is checked when its node
+/// becomes a member. One that fails then is dropped, and the node's next
+/// entry is taken.
+#[test]
+fn a_parked_entry_is_checked_when_its_node_becomes_a_member() {
+    let (a, b) = (Identity::generate(), Identity::generate());
+    let mut t = SoftTable::default();
+    // An entry in a's name, signed by b.
+    let mut forged = b.seal(
+        Domain::SoftState,
+        &SoftState {
+            node: a.node_id(),
+            seq: 99,
+            ..Default::default()
+        },
+    );
+    forged.signer = a.node_id();
+    assert!(!t.merge(forged, &nobody()));
+    assert!(
+        !t.merge(entry(&a, 10), &nobody()),
+        "not newer than the parked one"
+    );
+    let members = members_of([&a]);
+    assert!(t.retry_parked(&members).is_empty());
+    assert!(t.get(&a.node_id()).is_none());
+    assert!(t.merge(entry(&a, 11), &members));
 }
 
 #[test]
@@ -114,10 +149,11 @@ fn only_live_nodes_count_as_connected() {
     let mut t = SoftTable::default();
     // me - relay - other_relay - member: a member behind NAT at another
     // relay.
-    t.merge(connected(&relay, &[&other_relay]), |_| true);
-    t.merge(connected(&other_relay, &[&member, &relay]), |_| true);
+    let st = members_of([&relay, &other_relay, &dead]);
+    t.merge(connected(&relay, &[&other_relay]), &st);
+    t.merge(connected(&other_relay, &[&member, &relay]), &st);
     // `dead` stopped, and its last entry still lists `site`.
-    t.merge(connected(&dead, &[&site]), |_| true);
+    t.merge(connected(&dead, &[&site]), &st);
 
     let live = t.live(me, [relay.node_id()]);
     let expected = BTreeSet::from([me, relay.node_id(), other_relay.node_id(), member.node_id()]);
@@ -141,10 +177,11 @@ fn the_state_is_fetched_from_a_live_node_with_the_newest_version() {
         )
     };
     let mut t = SoftTable::default();
-    t.merge(version(&dead, 13), |_| true);
-    t.merge(version(&old, 11), |_| true);
-    t.merge(version(&e, 12), |_| true);
-    t.merge(version(&f, 12), |_| true);
+    let st = members_of([&dead, &old, &e, &f]);
+    t.merge(version(&dead, 13), &st);
+    t.merge(version(&old, 11), &st);
+    t.merge(version(&e, 12), &st);
+    t.merge(version(&f, 12), &st);
     let live = BTreeSet::from([old.node_id(), e.node_id(), f.node_id()]);
     let mut rng = rand::rng();
 
@@ -182,8 +219,9 @@ fn direct_observers_beat_port_mapped_ones() {
             },
         )
     };
-    t.merge(obs(&direct, 1, false, 51820), |_| true);
-    t.merge(obs(&mapped, 2, true, 49168), |_| true);
+    let st = members_of([&direct, &mapped]);
+    t.merge(obs(&direct, 1, false, 51820), &st);
+    t.merge(obs(&mapped, 2, true, 49168), &st);
     let all = members(
         [direct.node_id(), mapped.node_id(), target].iter(),
         Permissions::ALL,
@@ -233,8 +271,9 @@ fn members_without_the_relay_permission_report_no_endpoints_and_lead_no_seed() {
             },
         )
     };
-    t.merge(entry(&friend, 1111), |_| true);
-    t.merge(entry(&relay, 2222), |_| true);
+    let st = members_of([&friend, &relay]);
+    t.merge(entry(&friend, 1111), &st);
+    t.merge(entry(&relay, 2222), &st);
     let mut all = members([relay.node_id(), target].iter(), Permissions::ALL);
     all.extend(members([friend.node_id()].iter(), NO_RELAY));
     assert_eq!(t.observations(&all)[&target].port(), 2222);
@@ -253,6 +292,7 @@ fn members_without_the_relay_permission_report_no_endpoints_and_lead_no_seed() {
 #[test]
 fn failed_sources_back_off_without_blocking_lower_versions_and_recover() {
     let (bad, healthy) = (Identity::generate(), Identity::generate());
+    let st = members_of([&bad, &healthy]);
     let mut table = SoftTable::default();
     for (id, version) in [(&bad, u64::MAX), (&healthy, 42)] {
         let signed = soft_entry(
@@ -263,7 +303,7 @@ fn failed_sources_back_off_without_blocking_lower_versions_and_recover() {
                 ..Default::default()
             },
         );
-        assert!(table.merge(signed, |_| true));
+        assert!(table.merge(signed, &st));
     }
     let live = BTreeSet::from([bad.node_id(), healthy.node_id()]);
     let now = Instant::now();
@@ -303,9 +343,10 @@ fn dense_valid_tables_are_batched_without_losing_entries() {
             NodeId(id)
         })
         .collect();
+    let ids: Vec<_> = (0..20).map(|_| Identity::generate()).collect();
+    let st = members_of(&ids);
     let mut table = SoftTable::default();
-    for _ in 0..20 {
-        let id = Identity::generate();
+    for id in &ids {
         let mut state = SoftState {
             node: id.node_id(),
             seq: 1,
@@ -323,7 +364,7 @@ fn dense_valid_tables_are_batched_without_losing_entries() {
         assert!(state.valid());
         let signed = id.seal(Domain::SoftState, &state);
         assert!(signed.body.len() < MAX_ENTRY_BYTES);
-        assert!(table.merge(signed, |_| true));
+        assert!(table.merge(signed, &st));
     }
     let all = table.signed();
     assert!(postcard::to_stdvec(&all).unwrap().len() > 1 << 20);
@@ -334,7 +375,7 @@ fn dense_valid_tables_are_batched_without_losing_entries() {
         assert!(batch.len() <= MAX_BATCH_BYTES);
         assert!(batch.len() <= cheesecloth_net::MAX_PAYLOAD);
         for signed in postcard::from_bytes::<Vec<Signed<SoftState>>>(&batch).unwrap() {
-            assert!(restored.merge(signed, |_| true));
+            assert!(restored.merge(signed, &st));
         }
     }
     for state in table.all() {
@@ -377,7 +418,7 @@ fn invalid_discovery_fields_are_rejected_before_parking() {
     ] {
         let mut table = SoftTable::default();
         let signed = soft_entry(&id, SoftState { seq: 1, ..state });
-        assert!(!table.merge(signed, |_| false));
+        assert!(!table.merge(signed, &nobody()));
         assert!(table.parked.is_empty());
     }
 }
@@ -385,6 +426,7 @@ fn invalid_discovery_fields_are_rejected_before_parking() {
 #[test]
 fn observation_index_preserves_mapping_freshness_and_self_exclusion() {
     let ids: Vec<_> = (0..5).map(|_| Identity::generate()).collect();
+    let st = members_of(&ids);
     let mut table = SoftTable::default();
     for (i, id) in ids.iter().enumerate() {
         let signed = soft_entry(
@@ -403,7 +445,7 @@ fn observation_index_preserves_mapping_freshness_and_self_exclusion() {
                 ..Default::default()
             },
         );
-        assert!(table.merge(signed, |_| true));
+        assert!(table.merge(signed, &st));
     }
     let nodes: Vec<NodeId> = ids.iter().map(Identity::node_id).collect();
     let all = members(&nodes, Permissions::ALL);

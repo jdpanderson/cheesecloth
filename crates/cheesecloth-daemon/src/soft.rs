@@ -14,7 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cheesecloth_core::{Domain, NodeId, Signed, state::Member, verify};
+use cheesecloth_core::{
+    Domain, NodeId, Signed,
+    state::{ClusterState, Member},
+    verify,
+};
 use rand::{Rng, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
@@ -142,38 +146,45 @@ pub struct SoftTable {
 }
 
 impl SoftTable {
-    /// Merges an entry if it's validly signed, from a member and newer than
-    /// ours. Returns true if it changed the table. Valid entries from unknown
-    /// nodes are parked (see `retry_parked`).
+    /// Merges an entry if it's validly signed, from a member of `agreed` and
+    /// newer than ours. Returns true if it changed the table. Entries from
+    /// nodes that aren't members yet are parked, unchecked (see
+    /// `retry_parked`).
     ///
     /// An entry that isn't newer is dropped before its signature is checked,
     /// which costs far more than the rest. Members pass each new entry on to
     /// the other relays, so a relay can get the same entry from almost every
     /// member. Only the node and the sequence number are read from the
-    /// unchecked body, and only to drop the entry.
-    pub fn merge(
-        &mut self,
-        signed: Signed<SoftState>,
-        is_member: impl Fn(&NodeId) -> bool,
-    ) -> bool {
+    /// unchecked body, to drop or park the entry.
+    pub fn merge(&mut self, signed: Signed<SoftState>, agreed: &ClusterState) -> bool {
         if signed.body.len() > MAX_ENTRY_BYTES {
             return false;
         }
         let Ok(st) = postcard::from_bytes::<SoftState>(&signed.body) else {
             return false;
         };
-        let member = is_member(&st.node);
-        if !self.is_newer(&st, member)
-            || verify(&signed.signer, Domain::SoftState, &signed.body, &signed.sig).is_err()
-            || st.node != signed.signer
-            || !st.valid()
-        {
+        let key = agreed.members.get(&st.node).map(|m| &m.info.key);
+        if !self.is_newer(&st, key.is_some()) || st.node != signed.signer || !st.valid() {
             return false;
         }
-        if !member {
+        let Some(key) = key else {
+            // Only a member's key is known, so the entry is checked when its
+            // node becomes a member (see `retry_parked`). An entry that fails
+            // then is dropped, and the node's next entry replaces it.
             if self.parked.len() < MAX_PARKED || self.parked.contains_key(&st.node) {
                 self.parked.insert(st.node, (st.seq, signed));
             }
+            return false;
+        };
+        if verify(
+            &signed.signer,
+            key,
+            Domain::SoftState,
+            &signed.body,
+            &signed.sig,
+        )
+        .is_err()
+        {
             return false;
         }
         self.parked.remove(&st.node);
@@ -195,17 +206,17 @@ impl SoftTable {
 
     /// Merges parked entries whose nodes have since become members. Returns the
     /// entries that were merged.
-    pub fn retry_parked(&mut self, is_member: impl Fn(&NodeId) -> bool) -> Vec<Signed<SoftState>> {
+    pub fn retry_parked(&mut self, agreed: &ClusterState) -> Vec<Signed<SoftState>> {
         let ready: Vec<NodeId> = self
             .parked
             .keys()
-            .filter(|n| is_member(n))
+            .filter(|n| agreed.is_member(n))
             .copied()
             .collect();
         let mut merged = Vec::new();
         for n in ready {
             if let Some((_, signed)) = self.parked.remove(&n)
-                && self.merge(signed.clone(), &is_member)
+                && self.merge(signed.clone(), agreed)
             {
                 merged.push(signed);
             }

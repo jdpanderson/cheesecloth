@@ -9,11 +9,14 @@
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, ensure};
-use cheesecloth_core::{ClusterId, NodeId, Signed};
+use cheesecloth_core::{ClusterId, NodeId, Signed, state};
 use serde::{Deserialize, Serialize};
 
-/// Largest encoded request or response accepted on a stream.
-pub(crate) const MAX_MESSAGE: usize = 1 << 20;
+/// Largest encoded request or response accepted on a stream: two agreed
+/// states (a value and the state it follows), their transitions, and room
+/// for the rest of the message.
+pub(crate) const MAX_MESSAGE: usize =
+    2 * state::MAX_STATE_BYTES + state::MAX_TRANSITION_BYTES + (1 << 20);
 /// Largest request on the join stream, the only one open to non-members.
 pub(crate) const MAX_JOIN_MESSAGE: usize = 64 << 10;
 /// Largest soft-state push (see `Net::push_state`).

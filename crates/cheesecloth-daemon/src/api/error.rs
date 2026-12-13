@@ -77,6 +77,8 @@ codes! {
     JoinUnconfirmed = "join_unconfirmed",
     /// The members rejected the join, or its proposal expired.
     JoinRejected = "join_rejected",
+    /// The network may have more members than this build supports.
+    UnsupportedNetwork = "unsupported_network",
     /// A member refused the join for a reason without a code.
     JoinRefused = "join_refused",
 
@@ -136,6 +138,8 @@ codes! {
     AlreadyApproved = "already_approved",
     /// No overlay IPv4 address is left in the cluster's range.
     RangeFull = "range_full",
+    /// The network has its most members (see `MAX_MEMBERS`).
+    NetworkFull = "network_full",
     /// A setting name or value is not valid.
     InvalidSetting = "invalid_setting",
     /// A member record is not valid.
@@ -199,6 +203,7 @@ impl From<&CommandError> for ErrorCode {
             CommandError::OwnRemoval => ErrorCode::OwnRemoval,
             CommandError::AlreadyApproved => ErrorCode::AlreadyApproved,
             CommandError::RangeFull(_) => ErrorCode::RangeFull,
+            CommandError::Full(_) => ErrorCode::NetworkFull,
             CommandError::InvalidSetting(_) => ErrorCode::InvalidSetting,
             CommandError::InvalidMember(_) => ErrorCode::InvalidMember,
         }

@@ -42,20 +42,12 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Reads the 32-byte key stored at `path`. If there is no file, makes a key
-/// with `generate` and stores it there (see `write_private`). The one way a
-/// node's keys are loaded.
-pub fn load_or_create_key(
-    path: &Path,
-    generate: impl FnOnce() -> [u8; 32],
-) -> io::Result<[u8; 32]> {
+/// Reads the key stored at `path`. If there is no file, makes a key with
+/// `generate` and stores it there (see `write_private`). The one way a
+/// node's keys are loaded. The caller checks the key.
+pub fn load_or_create_key(path: &Path, generate: impl FnOnce() -> Vec<u8>) -> io::Result<Vec<u8>> {
     match std::fs::read(path) {
-        Ok(bytes) => bytes.try_into().map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} must be 32 bytes", path.display()),
-            )
-        }),
+        Ok(bytes) => Ok(bytes),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let key = generate();
             write_private(path, &key)?;

@@ -275,8 +275,12 @@ impl Node {
     /// Our member record as it should be.
     pub fn my_info(&self) -> MemberInfo {
         let f = self.facts.lock();
-        self.opts
-            .member_info(self.me, self.wg_public, f.control_addrs.clone(), f.relay)
+        self.opts.member_info(
+            self.identity.public_key(),
+            self.wg_public,
+            f.control_addrs.clone(),
+            f.relay,
+        )
     }
 
     pub(super) async fn update_member_record(&self) -> Result<()> {

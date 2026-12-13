@@ -16,12 +16,32 @@ use crate::proto::{JoinMessage, JoinRefusal, JoinReply};
 impl Node {
     pub(super) async fn join_request(&self, from: NodeId, msg: JoinMessage) -> Result<JoinReply> {
         match msg {
-            JoinMessage::Redeem { secret, info } => {
+            JoinMessage::Redeem {
+                secret,
+                info,
+                max_members,
+            } => {
                 if info.signer != from {
                     bail!("the member record must be signed by the connecting key");
                 }
+                // A joiner whose build can't take part is refused before
+                // anything is submitted, so its token stays live for a build
+                // that can. This tells it nothing about the token.
+                let network = self
+                    .agreed()
+                    .state()
+                    .settings()
+                    .map_or(0, |s| s.max_members);
+                if max_members < network {
+                    let reason = JoinRefusal::TooManyMembers {
+                        network,
+                        joiner: max_members,
+                    };
+                    return Ok(JoinReply::Rejected { reason });
+                }
                 info!(joiner = %from.short(), "redeeming an invite");
-                // Always submitted, so a live token is burnt whatever happens.
+                // Otherwise always submitted, so a live token is burnt
+                // whatever happens.
                 let res = self
                     .submit(Command::RedeemInvite {
                         secret,

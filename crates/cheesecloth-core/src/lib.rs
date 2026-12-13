@@ -11,11 +11,13 @@ pub mod token;
 use std::time::SystemTime;
 
 pub use id::{ClusterId, NodeId, ParseWgKeyError, ProposalId, WgKey};
-pub use identity::{Domain, Identity, Signature, Signed, verify};
+pub use identity::{
+    Domain, Identity, MAX_SIGNATURE_LEN, PUBLIC_KEY_LEN, PublicKey, Signature, Signed, verify,
+};
 
-/// ALPN for the control plane. The authentication mode (raw public keys) is
-/// part of this protocol version.
-pub const ALPN: &[u8] = b"cheesecloth/2";
+/// ALPN for the control plane. The authentication mode (raw public keys) and
+/// the signature scheme are part of this protocol version.
+pub const ALPN: &[u8] = b"cheesecloth/3";
 /// Default UDP port for WireGuard.
 pub const DEFAULT_WG_PORT: u16 = 51820;
 /// Default UDP port for the control plane (QUIC).

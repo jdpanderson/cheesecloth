@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use cheesecloth_core::{
-    Domain, NodeId,
+    NodeId,
     state::{ClusterState, Command, MAX_ACCEPTORS, MIN_PROTECTED_ACCEPTORS, Permission},
 };
 use pnyx::Change;
@@ -34,7 +34,9 @@ pub(super) fn eligible(value: &ClusterState) -> Result<(ClusterState, Option<Nod
     let mut eligible = value.clone();
     let mut gave_up = None;
     if let Some(request) = value.step.as_ref().and_then(|s| s.command.as_ref()) {
-        let body = request.command.open(Domain::Command)?;
+        // `GiveUpAcceptor` changes nothing in the state, so the signer is
+        // still a member of `value`, with its key.
+        let body = value.open_command(&request.command)?;
         if body.command == Command::GiveUpAcceptor {
             eligible.members.remove(&request.command.signer);
             gave_up = Some(request.command.signer);
