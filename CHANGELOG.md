@@ -31,6 +31,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `curve25519-dalek` 4, which has an advisory for its AVX-512 code
   (RUSTSEC-2026-0620). Our packages are built with stable Rust, which
   doesn't build that code, so they were not affected.
+- Relays use less CPU after each change. A relay gets a new soft-state
+  entry from almost every member. It now drops an entry that isn't newer
+  than the one it holds before it checks the signature.
 
 ### Fixed
 
