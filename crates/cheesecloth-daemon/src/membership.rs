@@ -333,7 +333,7 @@ impl Daemon {
                 }
                 // This node trusts the member that redeemed its invite, as it
                 // trusts the state: the proof need only be complete.
-                cert.check_proves(cluster_id, &state, Trust::SelfCertified)
+                cert.check_proves(cluster_id, &state, Trust::SelfCertified, None)
                     .context("checking the proof of the state")?;
                 let ipv4 = state
                     .state()

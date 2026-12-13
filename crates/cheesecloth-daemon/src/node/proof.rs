@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, io, path::Path};
 use anyhow::{Result, bail};
 use cheesecloth_core::{
     ClusterId, Domain, Identity, NodeId, Signature,
-    state::{MAX_ACCEPTORS, MIN_PROTECTED_ACCEPTORS},
+    state::{ClusterState, MAX_ACCEPTORS, MIN_PROTECTED_ACCEPTORS},
     verify,
 };
 use pnyx::{Ballot, Config};
@@ -178,11 +178,16 @@ impl Certificate {
     /// `cluster_id`: a quorum of the acceptors `trust` names signed it, it is
     /// about `chosen`, and the state's member records are what the members
     /// signed. The one check for every state this node takes in.
+    ///
+    /// Member records that are the same as in `checked`, a state this node
+    /// already checked, aren't checked again (see
+    /// `ClusterState::verify_members`).
     pub fn check_proves(
         &self,
         cluster_id: ClusterId,
         chosen: &Chosen,
         trust: Trust<'_>,
+        checked: Option<&ClusterState>,
     ) -> Result<()> {
         same_cluster(cluster_id, chosen, self)?;
         match trust {
@@ -192,7 +197,7 @@ impl Certificate {
         if !self.proves(chosen) {
             bail!("the proof is for another value");
         }
-        chosen.state().verify_members()?;
+        chosen.state().verify_members(checked)?;
         Ok(())
     }
 

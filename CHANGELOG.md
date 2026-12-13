@@ -34,6 +34,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Relays use less CPU after each change. A relay gets a new soft-state
   entry from almost every member. It now drops an entry that isn't newer
   than the one it holds before it checks the signature.
+- A node checks only the member records that changed when it takes in a
+  new agreed state. Before, it checked the signature of every member's
+  record.
 
 ### Fixed
 

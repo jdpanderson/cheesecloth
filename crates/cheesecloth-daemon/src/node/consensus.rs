@@ -622,8 +622,12 @@ impl Node {
                     for t in trusted.follow_all(self.cluster_id, &transitions)? {
                         changed |= stored.insert(t.clone());
                     }
-                    let checked =
-                        cert.check_proves(self.cluster_id, &chosen, Trust::Sets(&trusted));
+                    let checked = cert.check_proves(
+                        self.cluster_id,
+                        &chosen,
+                        Trust::Sets(&trusted),
+                        Some(current.state()),
+                    );
                     if checked.is_ok() && cert.is_transition() {
                         changed |= stored.insert(cert.clone());
                     }

@@ -345,10 +345,29 @@ fn wireguard_keys_are_unique() {
 fn tampered_member_records_are_detected() {
     let (a, b) = (Node::new(), Node::new());
     let mut st = cluster(&a, &[&b]);
-    assert!(st.verify_members().is_ok());
-    // Swapping b's WireGuard key without b's signature is caught.
+    assert!(st.verify_members(None).is_ok());
+    let checked = st.clone();
+    // Swapping b's WireGuard key without b's signature is caught, also when
+    // the other records are skipped as already checked.
     st.members.get_mut(&b.nid()).unwrap().info.wg_key = WgKey([1; 32]);
-    assert!(st.verify_members().is_err());
+    assert!(st.verify_members(None).is_err());
+    assert!(st.verify_members(Some(&checked)).is_err());
+}
+
+#[test]
+fn records_that_were_already_checked_are_skipped() {
+    let (a, b, c) = (Node::new(), Node::new(), Node::new());
+    let mut st = cluster(&a, &[&b, &c]);
+    // A record with a bad signature counts as checked only if `checked`
+    // holds the same record: only the caller can vouch for that state.
+    let bad = &mut st.members.get_mut(&b.nid()).unwrap().signed_info;
+    bad.sig = c.info().sig;
+    assert!(st.verify_members(None).is_err());
+    assert!(st.verify_members(Some(&st.clone())).is_ok());
+    // A new or changed record is checked.
+    let mut without_b = st.clone();
+    without_b.members.remove(&b.nid());
+    assert!(st.verify_members(Some(&without_b)).is_err());
 }
 
 #[test]
@@ -628,7 +647,7 @@ fn a_record_filed_under_the_wrong_node_is_detected() {
     let mut st = cluster(&a, &[&b]);
     let m = st.members.remove(&b.nid()).unwrap();
     st.members.insert(NodeId([1; 32]), m);
-    assert!(st.verify_members().is_err());
+    assert!(st.verify_members(None).is_err());
 }
 
 #[test]
