@@ -144,7 +144,8 @@ configurations from the state it trusts. It saves both before it reports
 progress.
 
 Voters hear of each commit. Other members fetch a new state when soft state
-shows one. A source that fails is retried after 2 seconds, doubling up to 256.
+shows one. Only voters publish a new soft-state entry when only their agreed
+version changed, so members fetch new states from voters. A source that fails is retried after 2 seconds, doubling up to 256.
 
 While too few voters are reachable, changes fail at once with `no_quorum`.
 WireGuard keeps working with the last known members. There is no automatic

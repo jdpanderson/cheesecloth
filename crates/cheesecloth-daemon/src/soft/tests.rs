@@ -427,3 +427,19 @@ fn publication_time_alone_is_not_a_change() {
     assert!(a.same_as(&b));
     assert!(!a.same_as(&SoftState { public: true, ..b }));
 }
+
+#[test]
+fn a_new_agreed_version_alone_can_be_ignored() {
+    let a = SoftState::default();
+    let newer = SoftState {
+        seq: 2,
+        version: 5,
+        ..Default::default()
+    };
+    assert!(!a.same_as(&newer));
+    assert!(a.same_apart_from_version(&newer));
+    assert!(!a.same_apart_from_version(&SoftState {
+        public: true,
+        ..newer
+    }));
+}

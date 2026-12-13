@@ -151,23 +151,44 @@ impl Node {
                 _ = self.publish.notified() => {}
             }
             self.catch_up();
-            let mut now = self.my_soft_state();
-            now.bound();
-            {
-                let mut published = self.published.lock();
-                if published.as_ref().is_some_and(|p| p.same_as(&now)) {
-                    continue;
-                }
-                // Strictly increasing, even if the clock goes back.
-                let floor = self.soft_seq.load(Ordering::Relaxed).saturating_add(1);
-                now.seq = now.seq.max(floor);
-                self.soft_seq.store(now.seq, Ordering::Relaxed);
-                *published = Some(now.clone());
+            if let Some(mine) = self.publish_soft_state() {
+                self.spread(vec![mine], None);
             }
-            debug!("publishing changed soft state");
-            let mine = self.identity.seal(Domain::SoftState, &now);
-            self.soft.lock().merge(mine.clone(), |n| self.is_member(n));
-            self.spread(vec![mine], None);
         }
+    }
+
+    /// Our soft state, signed, if it changed since we last published it. It
+    /// becomes the published one, and enters our own table.
+    ///
+    /// A member that isn't a voter doesn't publish when only its agreed
+    /// version changed: members fetch new states from the voters (see
+    /// `catch_up`). Otherwise each change would make every member publish
+    /// an entry, and every relay send each one to every member.
+    pub(super) fn publish_soft_state(&self) -> Option<Signed<SoftState>> {
+        let voter = self.agreed().value.acceptors().contains(&self.me);
+        let mut now = self.my_soft_state();
+        now.bound();
+        {
+            let mut published = self.published.lock();
+            let unchanged = published.as_ref().is_some_and(|p| {
+                if voter {
+                    p.same_as(&now)
+                } else {
+                    p.same_apart_from_version(&now)
+                }
+            });
+            if unchanged {
+                return None;
+            }
+            // Strictly increasing, even if the clock goes back.
+            let floor = self.soft_seq.load(Ordering::Relaxed).saturating_add(1);
+            now.seq = now.seq.max(floor);
+            self.soft_seq.store(now.seq, Ordering::Relaxed);
+            *published = Some(now.clone());
+        }
+        debug!("publishing changed soft state");
+        let mine = self.identity.seal(Domain::SoftState, &now);
+        self.soft.lock().merge(mine.clone(), |n| self.is_member(n));
+        Some(mine)
     }
 }

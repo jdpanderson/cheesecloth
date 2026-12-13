@@ -108,8 +108,8 @@ reference state. It sends a state whole only if it doesn't know the steps.
 
 **E. Fewer soft-state entries per change.** Only voters publish a new
 soft-state entry when only their agreed version changed. Members fetch new
-states from voters. Today every member publishes after every change, and
-every relay sends each entry to every member.
+states from voters. Before, every member published after every change, and
+every relay sent each entry to every member.
 
 ## Costs at 256 members
 
