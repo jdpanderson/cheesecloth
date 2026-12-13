@@ -86,9 +86,9 @@ checks every record of every state it takes in.
 **C. Memory per connection.** A request of up to 64 KiB is read at once. A
 larger one first waits for one of two large-request slots on its connection,
 and holds the slot until its answer is sent. Member connections get fewer
-streams and a smaller window per stream, so waiting streams hold little data.
-One-way streams carry only soft state, so they are limited to one soft-state
-batch. A node serves one fetch at a time to each member.
+streams (32 two-way, 16 one-way) and a smaller window per stream (256 KiB),
+so waiting streams hold little data. One-way streams carry only soft state,
+so they are limited to one soft-state batch.
 
 **D. Send steps, not whole states.** A state on the wire is its hash, the
 steps that lead to it from a state the receiver holds, or the whole state.
@@ -116,7 +116,7 @@ with 7 voters and 3 relays.
 | Proposer upload | 51 MB | about 1.5 MB |
 | Relay upload | 390 MB | about 10 MB |
 | CPU per relay | 8.5 s | under 0.1 s |
-| Memory, worst case from one faulty member | 1 GiB | about 30 MiB |
+| Memory, worst case from one faulty member | 1 GiB | under 80 MiB |
 
 ## Compatibility
 

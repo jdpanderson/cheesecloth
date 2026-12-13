@@ -26,7 +26,7 @@ const MAX_PARKED: usize = 256;
 const MAX_ENTRY_BYTES: usize = 128 << 10;
 const MAX_ADDRESSES: usize = 32;
 const MAX_PEERS: usize = 1024;
-pub(crate) const MAX_BATCH_BYTES: usize = 256 << 10;
+pub(crate) const MAX_BATCH_BYTES: usize = cheesecloth_net::MAX_STATE_PAYLOAD;
 pub(crate) const JOIN_SEED_BYTES: usize = 64 << 10;
 
 /// A WireGuard peer endpoint that this node's kernel recently handshook with.

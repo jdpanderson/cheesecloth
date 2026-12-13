@@ -14,6 +14,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use cheesecloth_core::{NodeId, Signed, now_ms};
 use parking_lot::Mutex;
 use quinn::{Connection, VarInt};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, trace};
 
 use crate::{
@@ -30,6 +31,19 @@ const DIAL_BACKOFF: Duration = Duration::from_secs(15);
 pub(crate) const GUEST_BI_STREAMS: u32 = 2;
 /// Enough for a full join request on each guest stream.
 pub(crate) const GUEST_RECEIVE_WINDOW: u32 = 4 * MAX_JOIN_MESSAGE as u32;
+/// Two-way streams a member may have open at once. More wait for a free
+/// one, on the member's side.
+const MEMBER_BI_STREAMS: u32 = 32;
+/// One-way streams, which carry soft state, a member may have open at once.
+const MEMBER_UNI_STREAMS: u32 = 16;
+/// Data a stream may hold that this node hasn't read yet. With the stream
+/// limits above, it bounds what a member's waiting streams hold.
+pub(crate) const STREAM_RECEIVE_WINDOW: u32 = 256 << 10;
+/// A request up to this size is read at once.
+const SMALL_REQUEST: usize = 64 << 10;
+/// Larger requests read or served at once on one member connection. Others
+/// wait for one of these to finish.
+const LARGE_REQUESTS: usize = 2;
 
 /// Waits for a dial to `addr` to connect, for at most `timeout` (see
 /// `NetOptions::dial_timeout`).
@@ -75,10 +89,12 @@ fn guest_addr(remote: SocketAddr) -> IpAddr {
     }
 }
 
-/// Raises a guest's limits to a member's: quinn's defaults.
+/// Raises a guest's limits to a member's. A member's streams don't share a
+/// connection window: each is bounded by `STREAM_RECEIVE_WINDOW`, and one
+/// stream waiting to be read doesn't hold up the others.
 fn member_limits(conn: &Connection) {
-    conn.set_max_concurrent_bi_streams(100u32.into());
-    conn.set_max_concurrent_uni_streams(100u32.into());
+    conn.set_max_concurrent_bi_streams(MEMBER_BI_STREAMS.into());
+    conn.set_max_concurrent_uni_streams(MEMBER_UNI_STREAMS.into());
     conn.set_receive_window(VarInt::MAX);
 }
 
@@ -249,8 +265,9 @@ impl Net {
 
     /// Serves the streams the peer opens on a connection, dialled or accepted.
     pub(crate) async fn serve(self, conn: Connection, peer: NodeId) {
+        let large = Arc::new(Semaphore::new(LARGE_REQUESTS));
         while let Some(stream) = next_stream(&conn).await {
-            self.spawn_stream(&conn, peer, stream, || {});
+            self.spawn_stream(&conn, peer, stream, &large, || {});
         }
         let mut conns = self.0.conns.lock();
         if conns
@@ -282,6 +299,8 @@ impl Net {
     /// connection is closed: by the peer, or by us after `guest_idle` with no
     /// request in progress, or after `guest_lifetime` in any case.
     pub(crate) async fn serve_guest(self, conn: Connection, peer: NodeId) -> bool {
+        // A guest's only request, a join, is small: it never needs a slot.
+        let large = Arc::new(Semaphore::new(0));
         let started = Instant::now();
         let in_flight = Arc::new(AtomicUsize::new(0));
         let last_active = Arc::new(Mutex::new(Instant::now()));
@@ -296,7 +315,7 @@ impl Net {
                     in_flight.fetch_add(1, Ordering::Relaxed);
                     *last_active.lock() = Instant::now();
                     let (f, l) = (in_flight.clone(), last_active.clone());
-                    self.spawn_stream(&conn, peer, stream, move || {
+                    self.spawn_stream(&conn, peer, stream, &large, move || {
                         *l.lock() = Instant::now();
                         f.fetch_sub(1, Ordering::Relaxed);
                     });
@@ -319,20 +338,23 @@ impl Net {
         }
     }
 
-    /// Serves one stream in its own task, then calls `done`.
+    /// Serves one stream in its own task, then calls `done`. A large request
+    /// takes one of the connection's `large` slots (see `read_body`).
     fn spawn_stream(
         &self,
         conn: &Connection,
         peer: NodeId,
         stream: Stream,
+        large: &Arc<Semaphore>,
         done: impl FnOnce() + Send + 'static,
     ) {
         let net = self.clone();
         let conn = conn.clone();
+        let large = large.clone();
         tokio::spawn(async move {
             let res = match stream {
-                Stream::Bi(send, recv) => net.serve_bi(&conn, peer, send, recv).await,
-                Stream::Uni(recv) => net.serve_uni(peer, recv).await,
+                Stream::Bi(send, recv) => net.serve_bi(&conn, peer, send, recv, &large).await,
+                Stream::Uni(recv) => net.serve_uni(peer, recv, &large).await,
             };
             if let Err(e) = res {
                 debug!(peer = %peer.short(), "stream failed: {e:#}");
@@ -344,19 +366,21 @@ impl Net {
     /// Reads a stream's header and body. The header (kind, cluster, and
     /// whether the peer may use that kind) is checked before any of the body
     /// is read. Non-members may only send small join requests, and must send
-    /// them promptly.
+    /// them promptly. A large body takes one of the connection's `large`
+    /// slots, which the caller holds until the request is answered.
     pub(crate) async fn read_request(
         &self,
         peer: NodeId,
         recv: &mut quinn::RecvStream,
-    ) -> Result<(Kind, Vec<u8>)> {
+        large: &Arc<Semaphore>,
+    ) -> Result<Request> {
         let member = self.dir().is_member(&peer);
         if member {
-            return self.read_request_inner(peer, recv, true).await;
+            return self.read_request_inner(peer, recv, true, large).await;
         }
         tokio::time::timeout(
             self.0.guest_read_timeout,
-            self.read_request_inner(peer, recv, false),
+            self.read_request_inner(peer, recv, false, large),
         )
         .await
         .map_err(|_| anyhow!("request not received in time"))?
@@ -367,7 +391,8 @@ impl Net {
         peer: NodeId,
         recv: &mut quinn::RecvStream,
         member: bool,
-    ) -> Result<(Kind, Vec<u8>)> {
+        large: &Arc<Semaphore>,
+    ) -> Result<Request> {
         let mut header = [0u8; HEADER_LEN];
         recv.read_exact(&mut header).await.context("short stream")?;
         let (kind, cluster, sent) = parse_header(&header)?;
@@ -378,7 +403,15 @@ impl Net {
             self.record_clock(peer, sent as i64 - now_ms() as i64);
         }
         ensure!(member || kind == Kind::Join, "not a member");
-        Ok((kind, recv.read_to_end(kind.max_message()).await?))
+        // Soft state is read at once: it comes only on one-way streams, and
+        // is no larger than a soft-state batch.
+        let at_once = if kind == Kind::State {
+            kind.max_message()
+        } else {
+            SMALL_REQUEST
+        };
+        let (body, slot) = read_body(recv, kind.max_message(), at_once, large).await?;
+        Ok(Request { kind, body, slot })
     }
 
     pub(crate) async fn serve_bi(
@@ -387,22 +420,29 @@ impl Net {
         peer: NodeId,
         mut send: quinn::SendStream,
         mut recv: quinn::RecvStream,
+        large: &Arc<Semaphore>,
     ) -> Result<()> {
-        let res = match self.read_request(peer, &mut recv).await {
-            Ok((kind, body)) => self.dispatch(conn, peer, kind, body).await,
-            Err(e) => Err(e.to_string()),
+        let (res, slot) = match self.read_request(peer, &mut recv, large).await {
+            Ok(r) => (self.dispatch(conn, peer, r.kind, r.body).await, r.slot),
+            Err(e) => (Err(e.to_string()), None),
         };
         send.write_all(&encode_response(&res)).await?;
         send.finish()?;
+        drop(slot);
         // Wait until the peer has the response before the stream is dropped.
         let _ = send.stopped().await;
         Ok(())
     }
 
-    pub(crate) async fn serve_uni(&self, peer: NodeId, mut recv: quinn::RecvStream) -> Result<()> {
-        let (kind, body) = self.read_request(peer, &mut recv).await?;
-        ensure!(kind == Kind::State, "unexpected one-way stream");
-        self.0.handler.state(peer, body);
+    pub(crate) async fn serve_uni(
+        &self,
+        peer: NodeId,
+        mut recv: quinn::RecvStream,
+        large: &Arc<Semaphore>,
+    ) -> Result<()> {
+        let r = self.read_request(peer, &mut recv, large).await?;
+        ensure!(r.kind == Kind::State, "unexpected one-way stream");
+        self.0.handler.state(peer, r.body);
         Ok(())
     }
 
@@ -446,6 +486,63 @@ impl Net {
                 Ok(Vec::new())
             }
             Kind::State | Kind::Join => Err("unexpected stream kind".into()),
+        }
+    }
+}
+
+/// A request read from a stream.
+pub(crate) struct Request {
+    pub(crate) kind: Kind,
+    pub(crate) body: Vec<u8>,
+    /// The connection's large-request slot, for a large body.
+    slot: Option<OwnedSemaphorePermit>,
+}
+
+/// Reads the rest of a stream, at most `max` bytes. The first `at_once`
+/// bytes are read at once. A longer body first waits for one of the
+/// connection's `large` slots, and the slot comes back with the body: a peer
+/// can't make this node hold more than a few large requests at once.
+async fn read_body(
+    recv: &mut quinn::RecvStream,
+    max: usize,
+    at_once: usize,
+    large: &Arc<Semaphore>,
+) -> Result<(Vec<u8>, Option<OwnedSemaphorePermit>)> {
+    let mut body = Vec::new();
+    if read_up_to(recv, &mut body, max.min(at_once)).await? {
+        return Ok((body, None));
+    }
+    ensure!(max > at_once, "request exceeds {max} bytes");
+    let slot = large
+        .clone()
+        .acquire_owned()
+        .await
+        .context("connection closing")?;
+    ensure!(
+        read_up_to(recv, &mut body, max).await?,
+        "request exceeds {max} bytes"
+    );
+    Ok((body, Some(slot)))
+}
+
+/// Reads from `recv` into `body` until the stream ends or `body` would grow
+/// past `limit`. Returns whether the stream ended within the limit.
+async fn read_up_to(
+    recv: &mut quinn::RecvStream,
+    body: &mut Vec<u8>,
+    limit: usize,
+) -> Result<bool> {
+    loop {
+        // One byte past the limit shows whether more is coming.
+        let room = limit + 1 - body.len();
+        match recv.read_chunk(room, true).await? {
+            Some(chunk) => {
+                body.extend_from_slice(&chunk.bytes);
+                if body.len() > limit {
+                    return Ok(false);
+                }
+            }
+            None => return Ok(true),
         }
     }
 }

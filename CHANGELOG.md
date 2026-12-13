@@ -37,6 +37,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A node checks only the member records that changed when it takes in a
   new agreed state. Before, it checked the signature of every member's
   record.
+- A faulty member can make a node hold much less memory. A request over
+  64 KiB now waits for one of two large-request slots on its connection.
+  A member may have 32 two-way and 16 one-way streams open, down from 100
+  each, and each stream holds at most 256 KiB that the node hasn't read.
+  Soft-state pushes are limited to one 256 KiB batch.
 
 ### Fixed
 
