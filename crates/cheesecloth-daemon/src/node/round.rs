@@ -13,6 +13,7 @@ use tracing::debug;
 use super::{
     Agreed, Chosen, Node,
     proof::{Certificate, Header, Proven, Trust},
+    steps::{Decoder, Held, WireState},
 };
 use crate::proto::{PaxosAnswer, svc};
 
@@ -24,19 +25,23 @@ pub struct Promise {
     pub accepted: Option<Certificate>,
 }
 
+/// A CASPaxos request, with its proof and the state it builds on. On the
+/// wire, `V` is a `WireState`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WireRequest {
-    pub request: Request<NodeId, ClusterState>,
+pub struct WireRequest<V = ClusterState> {
+    pub request: Request<NodeId, V>,
     pub proof: Option<Certificate>,
-    pub base: Option<Proven>,
+    pub base: Option<Proven<V>>,
 }
 
+/// A request to verify a round's candidate. On the wire, `V` is a
+/// `WireState`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Verification {
+pub struct Verification<V = ClusterState> {
     pub ballot: Ballot<NodeId>,
-    pub value: Agreed,
+    pub value: pnyx::Agreed<NodeId, V>,
     pub promises: Vec<Signed<Promise>>,
-    pub base: Option<Proven>,
+    pub base: Option<Proven<V>>,
 }
 
 /// Check every assertion before selecting the highest accepted ballot. A lone
@@ -85,12 +90,22 @@ pub(super) fn promises(
 }
 
 impl Node {
-    pub(super) async fn handle_wire(&self, from: NodeId, wire: WireRequest) -> Result<PaxosAnswer> {
+    /// Answers a CASPaxos request whose states are sent as steps from
+    /// `held`. The states in the answer are steps from `held` too.
+    pub(super) async fn handle_wire(
+        &self,
+        from: NodeId,
+        held: &Held<'_>,
+        wire: WireRequest<WireState>,
+    ) -> Result<PaxosAnswer<WireState>> {
+        let decoder = held.decoder();
+        let request = decoder.request(wire.request)?;
         if let Some(base) = wire.base {
+            let base = decoder.proven(base)?;
             self.learn(base.chosen, base.cert, base.transitions).await?;
         }
-        self.handle_paxos_proven(from, wire.request, wire.proof)
-            .await
+        let answer = self.handle_paxos_proven(from, request, wire.proof).await?;
+        Ok(held.encoder(&self.steps).paxos_answer(answer))
     }
 
     pub(super) async fn verify_round(&self, from: NodeId, v: Verification) -> Result<Certificate> {
@@ -417,19 +432,27 @@ impl<'a> Acceptors<'a> {
             .collect();
         let highest = promises(self.node.cluster_id, &value.config, ballot, &evidence)?;
         let base = self.base(value.config.number, highest.as_ref().map(|h| &h.header));
+        // The states go as steps from this node's state (see `steps`).
+        let learned = self.node.learned();
+        let encoder = self.node.encoder(learned.cert.header.state);
         let v = Verification {
             ballot: ballot.clone(),
-            value: value.clone(),
+            value: encoder.agreed(value, &header.state),
             promises: evidence,
-            base,
+            base: base.as_ref().map(|b| encoder.proven(b)),
         };
         let requests = value.config.acceptors.iter().map(|to| {
-            let v = v.clone();
+            let (v, learned) = (v.clone(), &learned);
             async move {
                 self.require_present(to)?;
                 let share = self
                     .node
-                    .call::<svc::Verify>(*to, v, super::consensus::REQUEST_TIMEOUT)
+                    .call_relative::<svc::Verify, _, _>(
+                        *to,
+                        learned,
+                        v,
+                        super::consensus::REQUEST_TIMEOUT,
+                    )
                     .await?;
                 ensure!(
                     share.sigs.len() == 1 && share.sigs.contains_key(to),
@@ -500,23 +523,56 @@ impl Transport<NodeId, ClusterState> for Acceptors<'_> {
                 (*config, ballot.clone())
             }
         };
-        let proof = if let Request::Accept { value, .. } = &req {
-            let p = self.verification(&ballot, value).await?;
-            self.add_value(p.header.clone(), value);
-            Some(p)
-        } else {
-            None
+        // The states go as steps from this node's state (see `steps`).
+        let learned = self.node.learned();
+        let encoder = self.node.encoder(learned.cert.header.state);
+        let (request, proof) = match &req {
+            Request::Prepare {
+                config,
+                ballot,
+                have,
+            } => {
+                let request = Request::Prepare {
+                    config: *config,
+                    ballot: ballot.clone(),
+                    have: have.clone(),
+                };
+                (request, None)
+            }
+            Request::Accept {
+                config,
+                ballot,
+                value,
+            } => {
+                let p = self.verification(ballot, value).await?;
+                self.add_value(p.header.clone(), value);
+                let request = Request::Accept {
+                    config: *config,
+                    ballot: ballot.clone(),
+                    value: encoder.agreed(value, &p.header.state),
+                };
+                (request, Some(p))
+            }
         };
         let wire = WireRequest {
-            request: req.clone(),
+            request,
             proof,
-            base: self.base(config, None),
+            base: self.base(config, None).map(|b| encoder.proven(&b)),
         };
         let started = std::time::Instant::now();
         let answer = self
             .node
-            .call::<svc::Paxos>(*to, wire, super::consensus::REQUEST_TIMEOUT)
+            .call_relative::<svc::Paxos, _, _>(
+                *to,
+                &learned,
+                wire,
+                super::consensus::REQUEST_TIMEOUT,
+            )
             .await?;
+        let held = Decoder {
+            reference: learned.chosen.state(),
+        };
+        let answer = held.paxos_answer(answer)?;
         let phase = if matches!(req, Request::Prepare { .. }) {
             "prepare"
         } else {

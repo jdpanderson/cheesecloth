@@ -27,10 +27,11 @@ pub trait Service {
 
 /// The member services.
 pub mod svc {
-    use super::{Certificate, PaxosAnswer, PunchMessage, PunchReply, Service};
+    use super::{Certificate, FetchRequest, PaxosAnswer, PunchMessage, PunchReply, Service};
     use crate::node::{
         proof::Proven,
         round::{Verification, WireRequest},
+        steps::{Answer, Relative, WireState},
     };
 
     /// A CASPaxos request to this node's acceptor.
@@ -38,18 +39,18 @@ pub mod svc {
 
     impl Service for Paxos {
         const ID: u8 = 1;
-        type Request = WireRequest;
-        type Response = PaxosAnswer;
+        type Request = Relative<WireRequest<WireState>>;
+        type Response = Answer<PaxosAnswer<WireState>>;
     }
 
     /// "Send me your agreed state, and the transitions from this
-    /// configuration on."
+    /// configuration on." See `FetchRequest`.
     pub struct Fetch;
 
     impl Service for Fetch {
         const ID: u8 = 2;
-        type Request = u64;
-        type Response = Proven;
+        type Request = FetchRequest;
+        type Response = Proven<WireState>;
     }
 
     /// WireGuard hole-punch coordination.
@@ -68,8 +69,8 @@ pub mod svc {
 
     impl Service for State {
         const ID: u8 = 4;
-        type Request = Proven;
-        type Response = u64;
+        type Request = Relative<Proven<WireState>>;
+        type Response = Answer<u64>;
     }
 
     /// "The value you accepted in this configuration at this ballot is
@@ -88,16 +89,27 @@ pub mod svc {
 
     impl Service for Verify {
         const ID: u8 = 6;
-        type Request = Verification;
-        type Response = Certificate;
+        type Request = Relative<Verification<WireState>>;
+        type Response = Answer<Certificate>;
     }
 }
 
-/// An acceptor's answer to a CASPaxos request.
+/// A fetch of the agreed state (see `svc::Fetch`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PaxosAnswer {
+pub struct FetchRequest {
+    /// The transitions are sent from this configuration on.
+    pub from_config: u64,
+    /// The hash of the state the fetching node holds. The answer sends the
+    /// state as steps from it, if the node that answers knows them.
+    pub held: [u8; 32],
+}
+
+/// An acceptor's answer to a CASPaxos request. On the wire, `V` is a
+/// `WireState`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PaxosAnswer<V = ClusterState> {
     pub promise: Option<Signed<crate::node::round::Promise>>,
-    pub reply: Reply<NodeId, ClusterState>,
+    pub reply: Reply<NodeId, V>,
     /// The acceptor's signature on the value it accepted, when `reply`
     /// reports one.
     pub share: Option<Certificate>,

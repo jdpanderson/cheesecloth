@@ -654,7 +654,6 @@ impl ClusterState {
         if step.from != self.hash() {
             return Err(StepError::OtherBase);
         }
-        let mut expected = self.clone();
         if let Some(req) = &step.command {
             let (min_ms, max_ms) = (self.now_ms, latest_ms.max(self.now_ms));
             if !(min_ms..=max_ms).contains(&req.at_ms) {
@@ -664,15 +663,35 @@ impl ClusterState {
                     max_ms,
                 });
             }
-            // A refused command is still a valid step: it may change the
-            // state (see `apply`).
-            let _ = expected.apply(req);
         }
-        expected.step = next.step.clone();
-        if expected != *next {
+        if self.replay(step) != *next {
             return Err(StepError::Different);
         }
         Ok(())
+    }
+
+    /// The state that `step` makes from this one. A state records the step
+    /// that made it, so another node that holds the state before can make
+    /// it again from the step alone. This checks only that the step is from
+    /// this state: the result must still be checked like any state from a
+    /// peer.
+    pub fn rebuild(&self, step: &Step) -> Result<ClusterState, StepError> {
+        if step.from != self.hash() {
+            return Err(StepError::OtherBase);
+        }
+        Ok(self.replay(step))
+    }
+
+    /// The state that `step` makes from this one, whatever state it is from.
+    fn replay(&self, step: &Step) -> ClusterState {
+        let mut next = self.clone();
+        if let Some(req) = &step.command {
+            // A refused command is still a valid step: it may change the
+            // state (see `apply`).
+            let _ = next.apply(req);
+        }
+        next.step = Some(step.clone());
+        next
     }
 
     pub fn settings(&self) -> Option<&Settings> {

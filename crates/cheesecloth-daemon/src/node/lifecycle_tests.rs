@@ -18,8 +18,12 @@ async fn a_queued_invite_cannot_write_after_leave_and_reinitialization() {
     assert_ne!(old.cluster_id, new.cluster_id);
     drop(blocker);
     assert!(invite.await.unwrap_err().to_string().contains("stopping"));
+    let fetch = crate::proto::FetchRequest {
+        from_config: 0,
+        held: [0; 32],
+    };
     assert!(
-        old.handle(old.me, svc::Fetch::ID, postcard::to_stdvec(&0u64).unwrap())
+        old.handle(old.me, svc::Fetch::ID, postcard::to_stdvec(&fetch).unwrap())
             .await
             .is_err()
     );

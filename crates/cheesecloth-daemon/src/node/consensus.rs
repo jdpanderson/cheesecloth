@@ -26,13 +26,14 @@ use pnyx::{Change, Options, Reply, propose};
 use tracing::{debug, info, warn};
 
 use super::{
-    Agreed, Chosen, Learned, Node,
+    Agreed, Chosen, Learned, Node, Serve,
     proof::{self, Certificate, Header, Proven, Trust, Trusted},
     round::Acceptors,
+    steps::{Answer, Decoder, Relative, WireState},
 };
 use crate::{
     api::{ApiError, ErrorCode},
-    proto::{PaxosAnswer, Service, svc},
+    proto::{FetchRequest, PaxosAnswer, Service, svc},
 };
 
 /// How long one request to an acceptor may take.
@@ -308,7 +309,8 @@ impl Node {
     /// this node, until a quorum of all its acceptors say they have it.
     /// Refused at once if fewer than that many of them are present.
     pub(super) async fn hand_off(&self) -> Result<()> {
-        let chosen = self.agreed();
+        let learned = self.learned();
+        let chosen = &learned.chosen;
         let version = chosen.value.version;
         let acceptors = chosen.value.acceptors();
         let need = chosen.value.active_config().quorum();
@@ -324,14 +326,14 @@ impl Node {
         if others.iter().filter(|a| live.contains(a)).count() < need {
             return Err(Refused::NoPresentMajority.into());
         }
-        let proven = self.proven(catch_up_from(&chosen));
+        let proven = self.proven_from(catch_up_from(chosen), learned.cert.header.state);
         let deadline = tokio::time::Instant::now() + HAND_OFF_DEADLINE;
         let mut have = BTreeSet::new();
         let mut last_error = String::new();
         loop {
             let missing = others.iter().filter(|a| !have.contains(*a)).copied();
             for (a, held) in self
-                .broadcast::<svc::State>(missing, &proven, FETCH_TIMEOUT)
+                .broadcast_relative::<svc::State, _, _>(missing, &learned, &proven, FETCH_TIMEOUT)
                 .await
             {
                 match held {
@@ -693,6 +695,11 @@ impl Node {
                         );
                     }
                     debug!(version = chosen.value.version, "learned a new agreed state");
+                    self.steps.lock().record(
+                        &learned.cert.header.state,
+                        &cert.header.state,
+                        chosen.state().step.as_ref(),
+                    );
                     self.state.send_replace(Learned {
                         chosen: Arc::new(chosen),
                         cert: Arc::new(cert),
@@ -712,6 +719,19 @@ impl Node {
         let learned = self.learned();
         Proven {
             chosen: (*learned.chosen).clone(),
+            cert: (*learned.cert).clone(),
+            transitions: self.transitions.lock().since(from),
+        }
+    }
+
+    /// `proven(from)` on the wire: its state is sent as steps from the state
+    /// with hash `held`, where this node knows them (see `steps`).
+    pub(crate) fn proven_from(&self, from: u64, held: [u8; 32]) -> Proven<WireState> {
+        let learned = self.learned();
+        Proven {
+            chosen: self
+                .encoder(held)
+                .chosen(&learned.chosen, &learned.cert.header.state),
             cert: (*learned.cert).clone(),
             transitions: self.transitions.lock().since(from),
         }
@@ -742,6 +762,30 @@ impl Node {
                 };
                 (peer, answer)
             }
+        });
+        futures_util::future::join_all(sends).await
+    }
+
+    /// Asks each of `peers` for service `S` at once, like `broadcast`, with
+    /// the states in `body` sent as steps from `reference` (see
+    /// `call_relative`).
+    async fn broadcast_relative<S, B, T>(
+        &self,
+        peers: impl IntoIterator<Item = NodeId>,
+        reference: &Learned,
+        body: &B,
+        timeout: Duration,
+    ) -> Vec<(NodeId, Result<T>)>
+    where
+        S: Service<Request = Relative<B>, Response = Answer<T>>,
+        Self: Serve<S>,
+        B: Clone,
+    {
+        let sends = peers.into_iter().map(|peer| async move {
+            let answer = self
+                .call_relative::<S, B, T>(peer, reference, body.clone(), timeout)
+                .await;
+            (peer, answer)
         });
         futures_util::future::join_all(sends).await
     }
@@ -790,9 +834,18 @@ impl Node {
     }
 
     async fn fetch(&self, from: NodeId) -> Result<()> {
-        let proven = self
-            .call::<svc::Fetch>(from, self.frontier(), FETCH_TIMEOUT)
+        let learned = self.learned();
+        let request = FetchRequest {
+            from_config: self.frontier(),
+            held: learned.cert.header.state,
+        };
+        let wire = self
+            .call::<svc::Fetch>(from, request, FETCH_TIMEOUT)
             .await?;
+        let held = Decoder {
+            reference: learned.chosen.state(),
+        };
+        let proven = held.proven(wire)?;
         let needs = proven.cert.header.config.number;
         let learned = self
             .learn(proven.chosen, proven.cert, proven.transitions)
@@ -816,7 +869,8 @@ impl Node {
     /// remove a member is that it's gone, and a request to it would only
     /// wait for its timeout.
     async fn tell_removed(&self, proven: &Proven) {
-        let before = self.agreed();
+        let learned = self.learned();
+        let before = &learned.chosen;
         let live = self.live();
         let removed: Vec<NodeId> = before
             .state()
@@ -828,8 +882,9 @@ impl Node {
             return;
         }
         debug!(to = ?short(&removed), live = ?short(&live), "telling removed members");
+        let body = self.encoder(learned.cert.header.state).proven(proven);
         for (n, reply) in self
-            .broadcast::<svc::State>(removed, proven, FETCH_TIMEOUT)
+            .broadcast_relative::<svc::State, _, _>(removed, &learned, &body, FETCH_TIMEOUT)
             .await
         {
             if let Err(e) = reply {

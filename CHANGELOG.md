@@ -42,6 +42,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A member may have 32 two-way and 16 one-way streams open, down from 100
   each, and each stream holds at most 256 KiB that the node hasn't read.
   Soft-state pushes are limited to one 256 KiB batch.
+- Nodes send agreed states as the steps from a state the receiver holds.
+  Before, each change sent about five copies of the whole state to each
+  voter, and each member fetched the whole state. Upgrade all nodes
+  together: nodes of older releases can't read these messages.
 
 ### Fixed
 
