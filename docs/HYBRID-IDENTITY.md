@@ -1,0 +1,132 @@
+# Hybrid identity
+
+Status: planned. This covers the move from Ed25519 node identities to
+ML-DSA-65 + P-384, and the changes that let a network of 256 members carry
+the larger keys.
+
+## Why
+
+- In December 2026, the NSA and the major browsers began moving away from
+  256-bit elliptic curves. Some cryptographers think these curves are weaker
+  than believed. Quantum computers would break them later.
+- A node's identity is an Ed25519 key, which uses a 256-bit curve. Every
+  signed command, vote, member record and soft-state entry depends on it.
+- Identity keys never change. A stolen key gives that node's permissions for
+  as long as the network exists.
+- QUIC key exchange is already hybrid (X25519MLKEM768). This change covers
+  signatures.
+
+## Goals
+
+- A signature stays secure while either ML-DSA-65 or P-384 is secure.
+- Networks of up to 256 members, set by `MAX_MEMBERS` at compile time.
+- The work and traffic of one change don't grow with the size of the agreed
+  state.
+
+Not covered:
+- Post-quantum preshared keys for WireGuard. They need their own design: both
+  peers must switch to a new key at the same time.
+- Upgrading a network in place. Networks are made again (see
+  [Compatibility](#compatibility)).
+
+## Signatures
+
+- **Scheme.** Composite ML-DSA-65 + ECDSA P-384, built as RFC 10073 builds
+  `MLDSA65-ECDSA-P384-SHA512`. Our domain label is the RFC's context. Both
+  parts come from aws-lc-rs.
+- **Sizes.** A public key is 2,049 bytes. A signature is about 3.4 KB, against
+  64 bytes for Ed25519.
+- **Speed.** Measured on a Ryzen 7 5700X: signing takes 153 µs and checking
+  189 µs, against 14 µs and 28 µs for Ed25519. P-384 is 83% of the checking
+  time.
+- **Not unique.** Anyone can turn an ECDSA signature into a second valid one.
+  Nothing may depend on signature bytes being unique. Replay detection
+  already uses the signer and the body only.
+
+## Keys and node IDs
+
+- A node ID becomes a 32-byte BLAKE3 hash of the public key. IPv6 addresses
+  and the ordering of node IDs work as before.
+- Each member record holds the member's public key. To check a signature, a
+  node looks up the signer's key in the agreed state.
+- A joiner's key is in its signed member info, inside its join command. The
+  founder's key is in the genesis command.
+- A member record no longer stores its info twice (as `info` and inside
+  `signed_info`). This saves one public key per member.
+- TLS uses the composite public key as the raw public key, and signs the
+  handshake with a private-use signature scheme. Our TLS verifiers check it.
+
+## Size limits
+
+- `MAX_MEMBERS`, 256 by default, sets every byte limit: the agreed state,
+  messages, proofs and soft state.
+- The state machine refuses a join past the limit with a clear error.
+- The genesis command records the limit. A node built with a lower limit
+  refuses to join or start, so a mixed network fails at once, not later.
+
+| Members | Agreed state | Disk, voter |
+| --- | --- | --- |
+| 50 | 0.3 MB | 3 MB |
+| 128 | 0.7 MB | 5 MB |
+| 256 | 1.5 MB | 10 MB |
+
+## Scaling changes
+
+These land first, one change each. All are useful with Ed25519 too.
+
+**A. Soft state: sequence number first.** A node drops an entry that isn't
+newer than the one it holds before it checks the signature. Members pass
+entries on to the other relays, so a relay can get the same entry from almost
+every member. Today it checks every copy.
+
+**B. Check only changed member records.** A node checks the signatures of
+the member records that differ from the state it already holds. Today it
+checks every record of every state it takes in.
+
+**C. Memory per connection.** A request of up to 64 KiB is read at once. A
+larger one first waits for one of two large-request slots on its connection,
+and holds the slot until its answer is sent. Member connections get fewer
+streams and a smaller window per stream, so waiting streams hold little data.
+One-way streams carry only soft state, so they are limited to one soft-state
+batch. A node serves one fetch at a time to each member.
+
+**D. Send steps, not whole states.** A state on the wire is its hash, the
+steps that lead to it from a state the receiver holds, or the whole state.
+- The receiver rebuilds the state from the steps and checks the hash.
+- A request names the state its sender holds, so the answer can use it.
+- If a receiver doesn't hold the state a request starts from, it says so, and
+  the sender sends the whole state.
+- Every consensus check runs on the rebuilt whole state, as before. A state is
+  named by its hash, so a rebuilt state is the state the sender meant. Only
+  the encoding changes, so the safety argument in
+  [consensus safety](CONSENSUS-SAFETY.md) holds as it is.
+
+**E. Fewer soft-state entries per change.** Only voters publish a new
+soft-state entry when only their agreed version changed. Members fetch new
+states from voters. Today every member publishes after every change, and
+every relay sends each entry to every member.
+
+## Costs at 256 members
+
+These are estimates from the code and measured signing times, for one change
+with 7 voters and 3 relays.
+
+| | Before A–E | After A–E |
+| --- | --- | --- |
+| Proposer upload | 51 MB | about 1.5 MB |
+| Relay upload | 390 MB | about 10 MB |
+| CPU per relay | 8.5 s | under 0.1 s |
+| Memory, worst case from one faulty member | 1 GiB | about 30 MiB |
+
+## Compatibility
+
+- Node IDs change, so a network must be made again with the new release. The
+  ALPN becomes `cheesecloth/3`, and every domain label changes, so old and new
+  nodes don't talk.
+- Changes A to E keep node IDs. Change D changes the messages, so all nodes
+  of a network must upgrade together.
+
+## Open questions
+
+- WireGuard preshared keys: how both peers switch keys at the same time.
+- Changing a node's identity key without leaving the network. Not planned.

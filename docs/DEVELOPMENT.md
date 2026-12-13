@@ -161,3 +161,5 @@ because blake3 does not cross-build for it with cargo-xwin.
 - [The design](DESIGN.md): architecture, settings and recovery.
 - [Consensus safety](CONSENSUS-SAFETY.md#validation-and-limits): what the
   model checks show.
+- [Hybrid identity](HYBRID-IDENTITY.md): the planned move to post-quantum
+  signatures, and the changes that let 256 members carry them.
