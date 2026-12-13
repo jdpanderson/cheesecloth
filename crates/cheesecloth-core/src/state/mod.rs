@@ -727,8 +727,19 @@ impl ClusterState {
     /// Checks that every member record is exactly what that member signed.
     /// Always true for state built by `apply`; used on states received from
     /// other nodes.
-    pub fn verify_members(&self) -> Result<(), CommandError> {
+    ///
+    /// `checked` is a state whose records were already checked, such as the
+    /// one this node holds. A record with the same info and signed info as
+    /// there is skipped: a change alters only a few records, and checking a
+    /// signature costs far more than comparing a record.
+    pub fn verify_members(&self, checked: Option<&ClusterState>) -> Result<(), CommandError> {
         for (id, m) in &self.members {
+            let known = checked
+                .and_then(|c| c.members.get(id))
+                .is_some_and(|c| c.info == m.info && c.signed_info == m.signed_info);
+            if known {
+                continue;
+            }
             let info = open_member_info(&m.signed_info)?;
             if info != m.info || info.node_id != *id {
                 return Err(CommandError::InvalidMember(format!(

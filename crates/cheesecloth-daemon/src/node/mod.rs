@@ -184,7 +184,7 @@ impl Node {
             .proof()
             .cloned()
             .with_context(unreadable)?;
-        cert.check_proves(cluster_id, &learned, proof::Trust::SelfCertified)
+        cert.check_proves(cluster_id, &learned, proof::Trust::SelfCertified, None)
             .context("the saved consensus state does not match the cluster record")?;
         // Transitions only help other nodes catch up: losing them is no
         // reason not to start.

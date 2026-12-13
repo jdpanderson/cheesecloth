@@ -99,8 +99,14 @@ impl Node {
             // Checked here even if `learn` then ignores it as already known.
             let mut trusted = self.trusted();
             trusted.follow_all(self.cluster_id, &base.transitions)?;
+            let held = self.learned();
             base.cert
-                .check_proves(self.cluster_id, &base.chosen, Trust::Sets(&trusted))
+                .check_proves(
+                    self.cluster_id,
+                    &base.chosen,
+                    Trust::Sets(&trusted),
+                    Some(held.chosen.state()),
+                )
                 .context("checking the predecessor's proof")?;
             self.learn(
                 base.chosen.clone(),
@@ -588,8 +594,14 @@ impl Transport<NodeId, ClusterState> for Acceptors<'_> {
             let (cert, transitions) = answer.stale_proof.ok_or("unproved stale answer")?;
             // `learn` may ignore an already-known state. Its proof still
             // needs checking before it can enter this round's evidence cache.
-            cert.check_proves(self.node.cluster_id, learned, Trust::SelfCertified)
-                .context("checking a stale answer's proof")?;
+            let held = self.node.learned();
+            cert.check_proves(
+                self.node.cluster_id,
+                learned,
+                Trust::SelfCertified,
+                Some(held.chosen.state()),
+            )
+            .context("checking a stale answer's proof")?;
             self.node
                 .learn(learned.clone(), cert.clone(), transitions)
                 .await?;
