@@ -322,7 +322,11 @@ impl Net {
 
     /// Pushes soft state to a connected member. Never dials.
     pub async fn push_state(&self, to: NodeId, body: &[u8]) -> Result<()> {
-        check_payload(body)?;
+        ensure!(
+            body.len() <= Kind::State.max_message(),
+            "soft state exceeds {} bytes",
+            Kind::State.max_message()
+        );
         let cluster = self.cluster_id().context("not in a cluster")?;
         let conn = self.live(&to).context("not connected")?;
         let mut send = conn.open_uni().await?;

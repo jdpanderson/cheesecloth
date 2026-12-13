@@ -65,6 +65,8 @@ struct Echo {
     /// Service 97 counts its calls here, then drops the caller's connection
     /// before answering (a lost answer). Service 95 never answers.
     runs: std::sync::atomic::AtomicUsize,
+    /// Service 94 counts its calls here, then never answers.
+    waiting: std::sync::atomic::AtomicUsize,
     net: Mutex<Option<Net>>,
 }
 
@@ -87,8 +89,12 @@ impl Handler for Echo {
                 Ok(b"too late".to_vec())
             });
         }
+        if service == 94 {
+            self.waiting
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         Box::pin(async move {
-            if service == 95 {
+            if service == 95 || service == 94 {
                 return std::future::pending().await;
             }
             if service == 96 {
@@ -149,6 +155,7 @@ fn node_with(dir: &Arc<Dir>, opts: NetOptions) -> Node {
         states: Mutex::default(),
         connected: Mutex::default(),
         runs: Default::default(),
+        waiting: Default::default(),
         net: Mutex::new(None),
     });
     let net = bound.start(dir.clone(), handler.clone());
@@ -335,6 +342,69 @@ async fn soft_state_push() {
         b.handler.states.lock().unwrap()[0],
         (a.id, b"state".to_vec())
     );
+}
+
+#[tokio::test]
+async fn soft_state_pushes_are_limited_to_one_batch() {
+    let (dir, [a, b]) = members();
+    a.net.connect(b.id).await.unwrap();
+    let too_big = vec![0; cheesecloth_net::MAX_STATE_PAYLOAD + 1];
+    assert!(a.net.push_state(b.id, &too_big).await.is_err());
+
+    // A member that sends one anyway is not heard.
+    let id = Identity::generate();
+    dir.members.lock().unwrap().insert(id.node_id());
+    let conn = raw_connect(&b, &id).await;
+    for body in [&too_big[..], b"fits"] {
+        let mut send = conn.open_uni().await.unwrap();
+        send.write_all(&raw::header(2, &CLUSTER)).await.unwrap();
+        send.write_all(body).await.unwrap();
+        send.finish().unwrap();
+    }
+    let states = || b.handler.states.lock().unwrap().clone();
+    for _ in 0..100 {
+        if !states().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(states(), vec![(id.node_id(), b"fits".to_vec())]);
+}
+
+#[tokio::test]
+async fn a_member_connection_carries_two_large_requests_at_a_time() {
+    let (_dir, [a, b]) = members();
+    let waiting = || b.handler.waiting.load(std::sync::atomic::Ordering::SeqCst);
+    let call = |body: Vec<u8>| {
+        let (net, to) = (a.net.clone(), b.id);
+        tokio::spawn(async move { net.request(to, 94, body, Duration::from_secs(30)).await })
+    };
+    // Three large requests that are never answered: two are read and passed
+    // on, and the third waits for one of them to finish.
+    let large: Vec<_> = (0..3).map(|_| call(vec![0; 100 << 10])).collect();
+    for _ in 0..100 {
+        if waiting() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(waiting(), 2);
+    // Small requests don't wait.
+    let small = call(b"small".to_vec());
+    let answer = a.net.request(b.id, 1, b"hi".to_vec(), T).await.unwrap();
+    assert!(String::from_utf8_lossy(&answer).ends_with(": hi"));
+    for _ in 0..100 {
+        if waiting() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(waiting(), 3);
+    for c in large.into_iter().chain([small]) {
+        c.abort();
+    }
 }
 
 #[tokio::test]
@@ -857,10 +927,10 @@ async fn payload_budgets_include_framing_and_oversized_replies_return_errors() {
     assert!(error.to_string().contains("encoded response exceeds"));
     let error = a
         .net
-        .push_state(b.id, &vec![0; cheesecloth_net::MAX_PAYLOAD + 1])
+        .push_state(b.id, &vec![0; cheesecloth_net::MAX_STATE_PAYLOAD + 1])
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("wire budget"));
+    assert!(error.to_string().contains("soft state exceeds"));
     // A bounded request can still use the same connection after either error.
     assert!(a.net.request(b.id, 7, b"ok".to_vec(), T).await.is_ok());
     a.net.close();

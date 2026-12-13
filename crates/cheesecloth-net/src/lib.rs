@@ -41,6 +41,8 @@ pub use wire::raw;
 /// Application payload budget. Reserve space under the 1 MiB stream limit
 /// for signed forwarding envelopes, result framing and the response clock.
 pub const MAX_PAYLOAD: usize = wire::MAX_MESSAGE - 1024;
+/// The largest soft-state push (see `Net::push_state`).
+pub const MAX_STATE_PAYLOAD: usize = 256 << 10;
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -161,6 +163,7 @@ fn transport_config(opts: &NetOptions) -> Result<Arc<TransportConfig>> {
     t.max_concurrent_bidi_streams(conn::GUEST_BI_STREAMS.into());
     t.max_concurrent_uni_streams(0u32.into());
     t.receive_window(conn::GUEST_RECEIVE_WINDOW.into());
+    t.stream_receive_window(conn::STREAM_RECEIVE_WINDOW.into());
     Ok(Arc::new(t))
 }
 

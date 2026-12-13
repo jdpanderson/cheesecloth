@@ -252,6 +252,9 @@ connections.
 | --- | --- |
 | Agreed state | 320 KiB |
 | Request or response | 1 MiB |
+| Requests over 64 KiB | 2 at a time per member connection |
+| Streams per member connection | 32 two-way, 16 one-way |
+| Unread data per stream | 256 KiB |
 | Join request | 64 KiB |
 | Proofs per fetch | 256 KiB |
 | Soft state per node | 128 KiB, 32 addresses per list, 1,024 connections or observations |

@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) const MAX_MESSAGE: usize = 1 << 20;
 /// Largest request on the join stream, the only one open to non-members.
 pub(crate) const MAX_JOIN_MESSAGE: usize = 64 << 10;
+/// Largest soft-state push (see `Net::push_state`).
+pub(crate) const MAX_STATE_MESSAGE: usize = crate::MAX_STATE_PAYLOAD;
 /// Stream header: kind (1), cluster ID (32), sender's clock (8).
 pub(crate) const HEADER_LEN: usize = 41;
 /// The responder's clock, in front of a response.
@@ -129,10 +131,10 @@ pub(crate) enum Kind {
 impl Kind {
     /// The largest request a stream of this kind carries.
     pub(crate) fn max_message(self) -> usize {
-        if self == Kind::Join {
-            MAX_JOIN_MESSAGE
-        } else {
-            MAX_MESSAGE
+        match self {
+            Kind::Join => MAX_JOIN_MESSAGE,
+            Kind::State => MAX_STATE_MESSAGE,
+            _ => MAX_MESSAGE,
         }
     }
 
