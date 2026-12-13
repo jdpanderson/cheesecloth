@@ -13,7 +13,20 @@ use std::{
 use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 
-use crate::{ClusterId, Domain, Identity, NodeId, Signed, WgKey};
+use crate::{ClusterId, Domain, Identity, NodeId, PublicKey, Signature, Signed, WgKey};
+
+/// The most members a network may have, fixed when this is built. Every
+/// byte limit follows from it. A network records its founder's limit (see
+/// `Settings::max_members`), and a node built with a lower limit can't take
+/// part in it.
+pub const MAX_MEMBERS: usize = 256;
+/// The largest agreed state, in bytes. A member record is about 6 KiB, and
+/// a removed member's key about 2 KiB (see `ClusterState::former`). The
+/// rest leaves room for proposals, invites and recent commands.
+pub const MAX_STATE_BYTES: usize = MAX_MEMBERS * (10 << 10);
+/// The most bytes of transitions (the proofs of changes of acceptors) sent
+/// with a state. A transition with seven signatures is about 25 KiB.
+pub const MAX_TRANSITION_BYTES: usize = 1 << 20;
 
 /// How long an invite can wait to be redeemed. Deliberately not configurable.
 pub const INVITE_TTL: Duration = Duration::from_secs(30 * 60);
@@ -29,7 +42,7 @@ pub const MAX_CATCH_UP_DAYS: u32 = 3650;
 /// The longest member name, in bytes.
 pub const MAX_NAME_LEN: usize = 32;
 /// The most control-plane addresses a member record may list. With the name
-/// limit, this keeps a member record under about 1 KiB.
+/// limit and the key, this keeps a member record under about 6 KiB.
 pub const MAX_CONTROL_ADDRS: usize = 16;
 /// The most acceptors a configuration may have. The `acceptors` setting
 /// starts at this cap.
@@ -53,6 +66,8 @@ const fn ms(d: Duration) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberInfo {
     pub node_id: NodeId,
+    /// The node's public key. `node_id` is its hash.
+    pub key: PublicKey,
     pub wg_key: WgKey,
     /// A human-friendly label (the host name by default).
     pub name: String,
@@ -68,8 +83,8 @@ pub struct MemberInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub info: MemberInfo,
-    /// `info`, as signed by the member.
-    pub signed_info: Signed<MemberInfo>,
+    /// The member's signature of `info` (see `ClusterState::verify_members`).
+    pub info_sig: Signature,
     pub ipv4: Ipv4Addr,
     pub added_at_ms: u64,
     pub added_by: NodeId,
@@ -81,6 +96,14 @@ pub struct Member {
 }
 
 impl Member {
+    /// The member's record as it signed it. The state keeps the record and
+    /// the signature apart, and `open_member_info` only takes a record that
+    /// encodes to the bytes it was signed as, so this gives back those bytes.
+    pub fn signed_info(&self) -> Signed<MemberInfo> {
+        let body = postcard::to_stdvec(&self.info).expect("serializable");
+        Signed::from_parts(self.info.node_id, body, self.info_sig.clone())
+    }
+
     /// Whether the member may take a network role: relay control messages
     /// for others, and report the WireGuard endpoints it sees. The only
     /// place that decides it.
@@ -179,6 +202,8 @@ pub struct Settings {
     /// member that was away that long can still check the current state (see
     /// *Consensus and recovery* in DESIGN.md).
     pub catch_up_days: u32,
+    /// The most members: the founder's `MAX_MEMBERS`. It never changes.
+    pub max_members: u16,
 }
 
 impl Settings {
@@ -190,6 +215,7 @@ impl Settings {
             strict_security: false,
             buffer_nodes: 0,
             catch_up_days: DEFAULT_CATCH_UP_DAYS,
+            max_members: MAX_MEMBERS as u16,
         }
     }
 }
@@ -532,6 +558,8 @@ pub enum CommandError {
     InvalidSetting(String),
     #[error("invalid member record: {0}")]
     InvalidMember(String),
+    #[error("the network has its most members, {0}")]
+    Full(u16),
 }
 
 pub type Response = Result<Outcome, CommandError>;
@@ -546,6 +574,13 @@ pub struct ClusterState {
     pub invites: BTreeMap<[u8; 32], Invite>,
     pub proposals: BTreeMap<crate::ProposalId, Proposal>,
     pub next_proposal: u64,
+    /// The keys of members that were removed or left, so that the proofs
+    /// they signed as acceptors can still be checked (see `key`). Members
+    /// keep those proofs for `catch_up_days`, so each key is kept a day
+    /// longer, for the clocks of the members to differ. At most
+    /// `MAX_MEMBERS` keys are kept: if more members leave in that time, the
+    /// oldest keys go first.
+    pub former: BTreeMap<NodeId, FormerKey>,
     /// Recently applied commands, by [`Signed::content_digest`], so the same
     /// command with another signature is still a replay.
     pub recent: BTreeMap<[u8; 32], Applied>,
@@ -582,6 +617,13 @@ pub enum StepError {
     },
     #[error("the state isn't what the step makes")]
     Different,
+}
+
+/// The key of a member that was removed or left (see `ClusterState::former`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormerKey {
+    pub key: PublicKey,
+    pub removed_at_ms: u64,
 }
 
 /// A recently applied command.
@@ -702,6 +744,62 @@ impl ClusterState {
         self.members.contains_key(node)
     }
 
+    /// Whether this build can take part in the network: the network's most
+    /// members must be at most this build's `MAX_MEMBERS`, as every byte
+    /// limit follows from it.
+    pub fn fits_this_build(&self) -> Result<(), String> {
+        let max = self.settings.as_ref().map_or(0, |s| s.max_members);
+        if usize::from(max) > MAX_MEMBERS {
+            return Err(format!(
+                "the network may have {max} members, but this build supports at most \
+                 {MAX_MEMBERS}: build it with a larger MAX_MEMBERS"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The public key of `node`: a member, or a member removed in the last
+    /// `catch_up_days`. A key says nothing about what `node` may do: that
+    /// comes from its member record.
+    pub fn key(&self, node: &NodeId) -> Option<&PublicKey> {
+        self.members
+            .get(node)
+            .map(|m| &m.info.key)
+            .or_else(|| self.former.get(node).map(|f| &f.key))
+    }
+
+    /// Checks the signature of `command` and decodes it. The signer's key
+    /// comes from this state (see `key`), except for the genesis command,
+    /// which holds the founder's key.
+    pub fn open_command(&self, command: &SignedCommand) -> Result<CommandBody, CommandError> {
+        let key = match self.key(&command.signer) {
+            Some(key) => key.clone(),
+            None => {
+                let body = command.decode().map_err(|_| CommandError::BadSignature)?;
+                let Command::Genesis { founder, .. } = body.command else {
+                    return Err(if self.cluster_id.is_none() {
+                        CommandError::NotInitialized
+                    } else {
+                        CommandError::NotMember
+                    });
+                };
+                let key = founder
+                    .decode()
+                    .map_err(|_| CommandError::BadSignature)?
+                    .key;
+                if key.node_id() != command.signer {
+                    return Err(CommandError::InvalidMember(
+                        "founder must sign genesis".into(),
+                    ));
+                }
+                key
+            }
+        };
+        command
+            .open(Domain::Command, &key)
+            .map_err(|_| CommandError::BadSignature)
+    }
+
     /// The proposal to admit `joiner`, if one is waiting for approvals. A
     /// node has at most one.
     pub fn pending_join(&self, joiner: &NodeId) -> Option<crate::ProposalId> {
@@ -755,12 +853,12 @@ impl ClusterState {
         for (id, m) in &self.members {
             let known = checked
                 .and_then(|c| c.members.get(id))
-                .is_some_and(|c| c.info == m.info && c.signed_info == m.signed_info);
+                .is_some_and(|c| c.info == m.info && c.info_sig == m.info_sig);
             if known {
                 continue;
             }
-            let info = open_member_info(&m.signed_info)?;
-            if info != m.info || info.node_id != *id {
+            let signed = m.signed_info();
+            if signed.signer != *id || open_member_info(&signed).is_err() {
                 return Err(CommandError::InvalidMember(format!(
                     "record for {} doesn't match its signature",
                     id.short()
@@ -807,10 +905,7 @@ impl ClusterState {
         self.now_ms = self.now_ms.max(at);
         self.prune(at);
 
-        let body = req
-            .command
-            .open(Domain::Command)
-            .map_err(|_| CommandError::BadSignature)?;
+        let body = self.open_command(&req.command)?;
         if !matches!(body.command, Command::Genesis { .. }) && body.cluster_id != self.cluster_id
             || matches!(body.command, Command::Genesis { .. }) && body.cluster_id.is_some()
         {
@@ -875,7 +970,7 @@ impl ClusterState {
             } => Ok(self.create_invite(invite_id, permissions, signer, at)),
             Command::RedeemInvite { secret, joiner } => self.redeem(secret, joiner, signer, at),
             Command::ProposeRemove { target } => self.propose_remove(target, signer, at),
-            Command::Leave => Ok(self.remove_member(&signer, true)),
+            Command::Leave => Ok(self.remove_member(&signer, true, at)),
             Command::ProposeSetting { change } => self.propose_setting(change, signer, at),
             Command::Approve { proposal } => self.approve(proposal, &req.command, signer, at),
             Command::Reject { proposal } => self.reject(proposal, signer),
@@ -901,10 +996,15 @@ impl ClusterState {
                 "founder must sign genesis".into(),
             ));
         }
+        if !(1..=MAX_MEMBERS).contains(&usize::from(settings.max_members)) {
+            return Err(CommandError::InvalidSetting(format!(
+                "max_members must be between 1 and {MAX_MEMBERS}"
+            )));
+        }
         self.cluster_id = Some(ClusterId::of_genesis(&req.command));
         self.settings = Some(settings.clone());
         self.next_proposal = 1;
-        self.add_member(founder.clone(), info, Permissions::ALL, signer, vec![], at)?;
+        self.add_member(founder, info, Permissions::ALL, signer, vec![], at)?;
         Ok(Outcome::Genesis {
             cluster_id: self.cluster_id.expect("just set"),
         })
@@ -951,10 +1051,11 @@ impl ClusterState {
             return Err(CommandError::AlreadyPending);
         }
         self.check_wg_key_free(&info)?;
+        self.check_room()?;
         let permissions = invite.permissions;
         if self.required() == 0 {
             let node = info.node_id;
-            let ipv4 = self.add_member(joiner, info, permissions, signer, vec![], at)?;
+            let ipv4 = self.add_member(&joiner, info, permissions, signer, vec![], at)?;
             Ok(Outcome::Joined { node, ipv4 })
         } else {
             let kind = ProposalKind::Join {
@@ -967,13 +1068,13 @@ impl ClusterState {
 
     fn propose_remove(&mut self, target: NodeId, signer: NodeId, at: u64) -> Response {
         if target == signer {
-            return Ok(self.remove_member(&target, true));
+            return Ok(self.remove_member(&target, true, at));
         }
         if !self.is_member(&target) {
             return Err(CommandError::NoSuchMember);
         }
         if self.required() == 0 {
-            Ok(self.remove_member(&target, false))
+            Ok(self.remove_member(&target, false, at))
         } else {
             Ok(self.propose(ProposalKind::Remove { target }, signer, at))
         }
@@ -1047,7 +1148,7 @@ impl ClusterState {
             ));
         }
         member.info = info;
-        member.signed_info = signed;
+        member.info_sig = signed.sig;
         Ok(Outcome::Updated)
     }
 
@@ -1059,6 +1160,13 @@ impl ClusterState {
         self.recent.retain(|_, a| a.until_ms >= at);
         self.invites.retain(|_, i| i.expires_at_ms >= at);
         self.proposals.retain(|_, p| p.expires_at_ms >= at);
+        let days = self
+            .settings
+            .as_ref()
+            .map_or(DEFAULT_CATCH_UP_DAYS, |s| s.catch_up_days);
+        let keep = (u64::from(days) + 1) * ms(Duration::from_secs(24 * 60 * 60));
+        self.former
+            .retain(|_, f| f.removed_at_ms.saturating_add(keep) >= at);
     }
 
     fn propose(&mut self, kind: ProposalKind, proposer: NodeId, at: u64) -> Outcome {
@@ -1104,14 +1212,15 @@ impl ClusterState {
                     return Err(CommandError::AlreadyMember);
                 }
                 let node = info.node_id;
-                let ipv4 = self.add_member(joiner, info, permissions, p.proposer, approvers, at)?;
+                let ipv4 =
+                    self.add_member(&joiner, info, permissions, p.proposer, approvers, at)?;
                 Ok(Outcome::Joined { node, ipv4 })
             }
             ProposalKind::Remove { target } => {
                 if !self.is_member(&target) {
                     return Err(CommandError::NoSuchMember);
                 }
-                Ok(self.remove_member(&target, false))
+                Ok(self.remove_member(&target, false, at))
             }
             ProposalKind::Setting { change } => {
                 self.validate_setting(&change)?;
@@ -1170,9 +1279,11 @@ impl ClusterState {
         }
     }
 
+    /// Adds the member that `signed_info` describes. `info` is the checked
+    /// content of `signed_info` (see `open_member_info`).
     fn add_member(
         &mut self,
-        signed_info: Signed<MemberInfo>,
+        signed_info: &Signed<MemberInfo>,
         info: MemberInfo,
         permissions: Permissions,
         added_by: NodeId,
@@ -1180,17 +1291,20 @@ impl ClusterState {
         at: u64,
     ) -> Result<Ipv4Addr, CommandError> {
         self.check_wg_key_free(&info)?;
+        self.check_room()?;
         let range = self.settings.as_ref().expect("initialized").ipv4_range;
         let used: BTreeSet<Ipv4Addr> = self.members.values().map(|m| m.ipv4).collect();
         let ipv4 = range
             .hosts()
             .find(|ip| !used.contains(ip))
             .ok_or(CommandError::RangeFull(range))?;
+        // A member that comes back has its key in its record again.
+        self.former.remove(&info.node_id);
         self.members.insert(
             info.node_id,
             Member {
                 info,
-                signed_info,
+                info_sig: signed_info.sig.clone(),
                 ipv4,
                 added_at_ms: at,
                 added_by,
@@ -1215,8 +1329,37 @@ impl ClusterState {
         Ok(())
     }
 
-    fn remove_member(&mut self, node: &NodeId, left: bool) -> Outcome {
-        self.members.remove(node);
+    /// Refuses a new member when the network has its most members.
+    fn check_room(&self) -> Result<(), CommandError> {
+        let max = self
+            .settings
+            .as_ref()
+            .map_or(MAX_MEMBERS as u16, |s| s.max_members);
+        if self.members.len() >= usize::from(max) {
+            return Err(CommandError::Full(max));
+        }
+        Ok(())
+    }
+
+    fn remove_member(&mut self, node: &NodeId, left: bool, at: u64) -> Outcome {
+        if let Some(m) = self.members.remove(node) {
+            self.former.insert(
+                *node,
+                FormerKey {
+                    key: m.info.key,
+                    removed_at_ms: at,
+                },
+            );
+            while self.former.len() > MAX_MEMBERS {
+                let oldest = self
+                    .former
+                    .iter()
+                    .min_by_key(|(id, f)| (f.removed_at_ms, **id))
+                    .map(|(id, _)| *id)
+                    .expect("not empty");
+                self.former.remove(&oldest);
+            }
+        }
         // Proposals about the node, and its approvals, no longer count.
         self.proposals.retain(|_, p| {
             !matches!(p.kind, ProposalKind::Remove { target } if target == *node)
@@ -1244,13 +1387,23 @@ pub fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks a member's signed record and decodes it. The record holds the
+/// member's key, and must be signed with it. It must be encoded as postcard
+/// encodes it, so that the record can be stored once, decoded, with only the
+/// signature (see `Member::info_sig`).
 fn open_member_info(signed: &Signed<MemberInfo>) -> Result<MemberInfo, CommandError> {
-    let info = signed
-        .open(Domain::MemberInfo)
-        .map_err(|_| CommandError::BadSignature)?;
-    if info.node_id != signed.signer {
+    let unchecked = signed.decode().map_err(|_| CommandError::BadSignature)?;
+    if unchecked.node_id != signed.signer || unchecked.key.node_id() != signed.signer {
         return Err(CommandError::InvalidMember(
-            "member info must be signed by the member".into(),
+            "member info must be signed by the member, with its key".into(),
+        ));
+    }
+    let info = signed
+        .open(Domain::MemberInfo, &unchecked.key)
+        .map_err(|_| CommandError::BadSignature)?;
+    if postcard::to_stdvec(&info).expect("serializable") != signed.body {
+        return Err(CommandError::InvalidMember(
+            "member info isn't encoded as postcard encodes it".into(),
         ));
     }
     check_name(&info.name).map_err(CommandError::InvalidMember)?;

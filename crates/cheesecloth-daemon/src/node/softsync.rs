@@ -39,12 +39,13 @@ impl Node {
     /// `from`.
     fn merge_entries(self: &Arc<Self>, entries: Vec<Signed<SoftState>>, from: Option<NodeId>) {
         let mut fresh = Vec::new();
+        let agreed = self.agreed();
         {
             let mut table = self.soft.lock();
             for e in entries {
                 if e.signer == self.me {
                     self.note_own_entry(&e);
-                } else if table.merge(e.clone(), |n| self.is_member(n)) {
+                } else if table.merge(e.clone(), agreed.state()) {
                     fresh.push(e);
                 }
             }
@@ -75,7 +76,7 @@ impl Node {
     /// may have gone back), publish again with a higher sequence number, or
     /// everyone would keep ignoring our entries.
     fn note_own_entry(&self, e: &Signed<SoftState>) {
-        let Ok(st) = e.open(Domain::SoftState) else {
+        let Ok(st) = e.open(Domain::SoftState, self.identity.public_key()) else {
             return;
         };
         if st.seq >= self.soft_seq.load(Ordering::Relaxed) {
@@ -188,7 +189,8 @@ impl Node {
         }
         debug!("publishing changed soft state");
         let mine = self.identity.seal(Domain::SoftState, &now);
-        self.soft.lock().merge(mine.clone(), |n| self.is_member(n));
+        let agreed = self.agreed();
+        self.soft.lock().merge(mine.clone(), agreed.state());
         Some(mine)
     }
 }

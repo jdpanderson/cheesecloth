@@ -26,6 +26,7 @@ impl Node {
     fn info_with(&self, change: impl FnOnce(&mut MemberInfo)) -> Signed<MemberInfo> {
         let mut info = MemberInfo {
             node_id: self.nid(),
+            key: self.id.public_key().clone(),
             wg_key: WgKey(self.nid().0),
             name: "n".into(),
             control_addrs: vec![],
@@ -360,8 +361,7 @@ fn records_that_were_already_checked_are_skipped() {
     let mut st = cluster(&a, &[&b, &c]);
     // A record with a bad signature counts as checked only if `checked`
     // holds the same record: only the caller can vouch for that state.
-    let bad = &mut st.members.get_mut(&b.nid()).unwrap().signed_info;
-    bad.sig = c.info().sig;
+    st.members.get_mut(&b.nid()).unwrap().info_sig = c.info().sig;
     assert!(st.verify_members(None).is_err());
     assert!(st.verify_members(Some(&st.clone())).is_ok());
     // A new or changed record is checked.
@@ -471,8 +471,13 @@ fn genesis_needs_the_founders_own_record() {
     assert_invalid_member(&out);
 
     // A forged signature.
-    let mut forged = a.cmd(st.cluster_id, 1000, Command::Leave);
-    forged.command.body.push(0);
+    let mut forged = a.cmd(
+        st.cluster_id,
+        1000,
+        genesis_cmd(2, "100.64.7.0/24", a.info()),
+    );
+    let last = forged.command.body.len() - 1;
+    forged.command.body[last] ^= 1;
     assert_eq!(st.apply(&forged), Err(CommandError::BadSignature));
     assert!(st.cluster_id.is_none());
 }
@@ -1018,4 +1023,141 @@ fn signed_commands_cannot_cross_clusters() {
     let request = a.cmd(first.cluster_id, 2000, create_invite([7; 32]));
     assert_eq!(other.apply(&request), Err(CommandError::WrongCluster));
     assert!(other.invites.is_empty());
+}
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+/// A cluster founded by `a` that may have at most `max` members.
+fn genesis_with_limit(a: &Node, max: u16) -> (ClusterState, Response) {
+    let mut st = ClusterState::default();
+    let settings = Settings {
+        max_members: max,
+        ..Settings::new("100.64.7.0/24".parse().unwrap())
+    };
+    let out = st.apply(&a.cmd(
+        None,
+        1000,
+        Command::Genesis {
+            nonce: [0; 16],
+            settings,
+            founder: a.info(),
+        },
+    ));
+    (st, out)
+}
+
+#[test]
+fn joins_past_the_most_members_are_refused() {
+    let (a, b, c) = (Node::new(), Node::new(), Node::new());
+    let (mut st, out) = genesis_with_limit(&a, 2);
+    out.unwrap();
+    invite(&mut st, &a, 1100, [1; 32]);
+    redeem(&mut st, &a, &b, 1200, [1; 32]).unwrap();
+    invite(&mut st, &a, 1300, [2; 32]);
+    assert_eq!(
+        redeem(&mut st, &a, &c, 1400, [2; 32]),
+        Err(CommandError::Full(2))
+    );
+    assert!(!st.is_member(&c.nid()));
+}
+
+#[test]
+fn the_member_limit_is_fixed_at_genesis_within_this_build() {
+    let a = Node::new();
+    for max in [0, MAX_MEMBERS as u16 + 1] {
+        let (st, out) = genesis_with_limit(&a, max);
+        assert!(
+            matches!(out, Err(CommandError::InvalidSetting(_))),
+            "{out:?}"
+        );
+        assert!(st.cluster_id.is_none());
+    }
+    let (mut st, out) = genesis_with_limit(&a, MAX_MEMBERS as u16);
+    out.unwrap();
+    assert!(st.fits_this_build().is_ok());
+    // A network founded by a build with a larger limit.
+    st.settings.as_mut().unwrap().max_members = MAX_MEMBERS as u16 + 1;
+    let e = st.fits_this_build().unwrap_err();
+    assert!(e.contains("MAX_MEMBERS"), "{e}");
+}
+
+/// A member's key stays in the state for `catch_up_days`, and a day more,
+/// after it leaves, so the proofs it signed as an acceptor can be checked.
+#[test]
+fn the_keys_of_removed_members_are_kept_for_catch_up_days() {
+    let (a, b) = (Node::new(), Node::new());
+    let mut st = cluster(&a, &[&b]);
+    let key = st.key(&b.nid()).unwrap().clone();
+    assert_eq!(key, *b.id.public_key());
+    let left = 10 * DAY;
+    st.apply(&b.cmd(st.cluster_id, left, Command::Leave))
+        .unwrap();
+    assert!(!st.is_member(&b.nid()));
+    assert_eq!(st.key(&b.nid()), Some(&key));
+    // It still can't do anything: commands need a member.
+    assert_eq!(
+        st.apply(&b.cmd(st.cluster_id, left + 1, Command::Leave)),
+        Err(CommandError::NotMember)
+    );
+
+    let days = u64::from(st.settings().unwrap().catch_up_days);
+    let last = left + (days + 1) * DAY;
+    invite(&mut st, &a, last, [5; 32]);
+    assert!(st.key(&b.nid()).is_some(), "kept until then");
+    invite(&mut st, &a, last + 1, [6; 32]);
+    assert!(st.key(&b.nid()).is_none(), "forgotten after");
+    assert!(st.former.is_empty());
+}
+
+#[test]
+fn a_member_that_comes_back_has_its_key_in_its_record_only() {
+    let (a, b) = (Node::new(), Node::new());
+    let mut st = cluster(&a, &[&b]);
+    st.apply(&b.cmd(st.cluster_id, 5000, Command::Leave))
+        .unwrap();
+    assert!(st.former.contains_key(&b.nid()));
+    invite(&mut st, &a, 6000, [7; 32]);
+    redeem(&mut st, &a, &b, 6100, [7; 32]).unwrap();
+    assert!(st.is_member(&b.nid()));
+    assert!(st.former.is_empty());
+    assert_eq!(st.key(&b.nid()), Some(b.id.public_key()));
+}
+
+#[test]
+fn a_member_record_holds_the_members_own_key() {
+    let (a, b) = (Node::new(), Node::new());
+    let mut st = genesis(&a);
+    // A refused redemption burns its invite, so each try has its own.
+    let mut tries = 0u8;
+    let mut redeem_with = |st: &mut ClusterState, joiner: Signed<MemberInfo>| {
+        tries += 1;
+        let at = 1000 + 100 * u64::from(tries);
+        invite(st, &a, at, [tries; 32]);
+        st.apply(&a.cmd(
+            st.cluster_id,
+            at + 1,
+            Command::RedeemInvite {
+                secret: [tries; 32],
+                joiner,
+            },
+        ))
+    };
+    // Another node's key, signed by that node.
+    let other_key = a.info_with(|i| i.node_id = b.nid());
+    assert_invalid_member(&redeem_with(&mut st, other_key));
+    // Its own ID with another node's key.
+    let wrong_key = b.info_with(|i| i.key = a.id.public_key().clone());
+    assert_invalid_member(&redeem_with(&mut st, wrong_key));
+    // Bytes that aren't how postcard writes the record, validly signed: the
+    // state keeps the record decoded, so it couldn't check the signature
+    // again.
+    let mut body = b.info().body;
+    body.push(0);
+    let sig = b.id.sign(Domain::MemberInfo, &body);
+    let padded = Signed::from_parts(b.nid(), body, sig);
+    assert_invalid_member(&redeem_with(&mut st, padded));
+    assert!(!st.is_member(&b.nid()));
+    // The record as it should be.
+    redeem_with(&mut st, b.info()).unwrap();
+    assert!(st.verify_members(None).is_ok());
 }

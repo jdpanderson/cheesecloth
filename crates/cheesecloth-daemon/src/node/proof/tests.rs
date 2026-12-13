@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::testing::members_of;
 use cheesecloth_core::state::ClusterState;
 
 const CLUSTER: ClusterId = ClusterId([7; 32]);
@@ -42,17 +43,20 @@ fn certify(value: &Agreed, ballot: &Ballot<NodeId>, signers: &[&Identity]) -> Ce
 #[test]
 fn a_majority_of_the_acceptors_must_sign() {
     let k = ids(4);
+    let st = members_of(&k);
+    let states = [&st];
+    let keys = Keys(&states);
     let acceptors = set(&[&k[0], &k[1], &k[2]]);
     let v = value(5, 0, acceptors.clone(), 1000);
     let b = ballot(&k[0]);
     assert!(
         certify(&v, &b, &[&k[0], &k[1]])
-            .check_config(&v.config, false)
+            .check_config(&v.config, false, keys)
             .is_ok()
     );
     // One acceptor, and one that isn't an acceptor.
     let e = certify(&v, &b, &[&k[0], &k[3]])
-        .check_config(&v.config, false)
+        .check_config(&v.config, false, keys)
         .unwrap_err();
     assert!(
         e.to_string()
@@ -62,7 +66,7 @@ fn a_majority_of_the_acceptors_must_sign() {
     // A signature on another value doesn't count.
     let mut forged = certify(&v, &b, &[&k[0], &k[1]]);
     forged.header.version += 1;
-    assert!(forged.check_config(&v.config, false).is_err());
+    assert!(forged.check_config(&v.config, false, keys).is_err());
     // The value must name the trusted set.
     let other = Config {
         acceptors: set(&[&k[0], &k[1], &k[3]]),
@@ -70,7 +74,7 @@ fn a_majority_of_the_acceptors_must_sign() {
     };
     assert!(
         certify(&v, &b, &[&k[0], &k[1]])
-            .check_config(&other, false)
+            .check_config(&other, false, keys)
             .is_err()
     );
 }
@@ -111,6 +115,9 @@ fn a_certificate_proves_its_value_or_the_value_opened_from_it() {
 #[test]
 fn transitions_lead_to_later_acceptor_sets() {
     let k = ids(3);
+    let st = members_of(&k);
+    let states = [&st];
+    let keys = Keys(&states);
     let b = ballot(&k[0]);
     // Configuration 0: k0. It closes, naming k1; configuration 1 closes,
     // naming k2.
@@ -125,20 +132,27 @@ fn transitions_lead_to_later_acceptor_sets() {
 
     let own = certify(&mine, &b, &[&k[0]]);
     let mut trusted = Trusted::new(&mine, &own);
-    assert!(trusted.check(&later).is_err(), "configuration 2 is unknown");
+    assert!(
+        trusted.check(&later, keys).is_err(),
+        "configuration 2 is unknown"
+    );
     // A transition signed by the wrong acceptor is refused.
-    assert!(trusted.follow(&certify(&close0, &b, &[&k[1]])).is_err());
-    trusted.follow(&t0).unwrap();
-    trusted.follow(&t1).unwrap();
+    assert!(
+        trusted
+            .follow(&certify(&close0, &b, &[&k[1]]), keys)
+            .is_err()
+    );
+    trusted.follow(&t0, keys).unwrap();
+    trusted.follow(&t1, keys).unwrap();
     assert_eq!(trusted.frontier(), 2);
-    trusted.check(&later).unwrap();
+    trusted.check(&later, keys).unwrap();
 
     // Stored transitions extend a node's trust the same way.
     let mut stored = Transitions::default();
     assert!(stored.insert(t0.clone()));
     assert!(!stored.insert(t0));
     stored.insert(t1);
-    let trusted = stored.trusted(&mine, &own);
+    let trusted = stored.trusted(&mine, &own, keys);
     assert_eq!(trusted.frontier(), 2);
     assert_eq!(stored.since(1).len(), 1);
 }
@@ -158,4 +172,23 @@ fn old_transitions_are_dropped() {
     assert!(stored.prune(35 * day, 30));
     assert_eq!(stored.since(0).len(), 2);
     assert_eq!(stored.since(0)[0].header.config.number, 1);
+}
+
+/// Keys may come from states that aren't checked yet: a key counts only for
+/// the node whose ID is its hash.
+#[test]
+fn a_key_counts_only_for_its_own_node() {
+    let k = ids(2);
+    let v = value(5, 0, set(&[&k[0]]), 1000);
+    let cert = certify(&v, &ballot(&k[0]), &[&k[0]]);
+    // A state that gives k0 the key of k1.
+    let mut wrong = members_of(&k);
+    let k1_key = k[1].public_key().clone();
+    wrong.members.get_mut(&k[0].node_id()).unwrap().info.key = k1_key;
+    let check = |states: &[&ClusterState]| cert.check_config(&v.config, false, Keys(states));
+    assert!(check(&[&wrong]).is_err());
+    assert!(check(&[]).is_err(), "no key");
+    // The right key, from a later state, still counts.
+    let right = members_of(&k);
+    assert!(check(&[&wrong, &right]).is_ok());
 }

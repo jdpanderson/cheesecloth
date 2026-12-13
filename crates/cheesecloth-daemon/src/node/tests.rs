@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, sync::atomic::Ordering};
 use cheesecloth_core::{
     Domain, Identity, NodeId,
     state::{
-        ClusterState, Command, CommandError, MemberInfo, Outcome, Permission, Permissions,
-        SettingChange, invite_id,
+        ClusterState, Command, CommandError, MAX_MEMBERS, MemberInfo, Outcome, Permission,
+        Permissions, SettingChange, invite_id,
     },
 };
 use pnyx::{Ballot, Request};
@@ -370,7 +370,10 @@ async fn only_voters_publish_a_new_agreed_version_alone() {
     // When something else changes, the entry has the new version too.
     n.facts.lock().control_addrs.push(sa("192.0.2.1:4000"));
     let mine = n.publish_soft_state().expect("the addresses changed");
-    let version = mine.open(Domain::SoftState).unwrap().version;
+    let version = mine
+        .open(Domain::SoftState, n.identity.public_key())
+        .unwrap()
+        .version;
     assert_eq!(version, n.agreed().value.version);
 }
 
@@ -709,7 +712,7 @@ async fn an_acceptor_gives_up_its_role_before_it_leaves() {
 }
 
 fn info_of(id: &Identity) -> MemberInfo {
-    member_info(id.node_id(), "joiner")
+    member_info(id, "joiner")
 }
 
 #[tokio::test]
@@ -720,11 +723,29 @@ async fn join_requests_are_checked() {
     let msg = JoinMessage::Redeem {
         secret: [1; 32],
         info: b.seal(Domain::MemberInfo, &info_of(&b)),
+        max_members: MAX_MEMBERS as u16,
     };
     let e = n.join_request(a.node_id(), msg).await.unwrap_err();
     assert!(
         e.to_string().contains("signed by the connecting key"),
         "{e:#}"
+    );
+    // A joiner built for fewer members than the network may have.
+    let msg = JoinMessage::Redeem {
+        secret: [1; 32],
+        info: b.seal(Domain::MemberInfo, &info_of(&b)),
+        max_members: 8,
+    };
+    let reply = n.join_request(b.node_id(), msg).await.unwrap();
+    let network = MAX_MEMBERS as u16;
+    assert!(
+        matches!(
+            reply,
+            JoinReply::Rejected {
+                reason: JoinRefusal::TooManyMembers { network: m, joiner: 8 }
+            } if m == network
+        ),
+        "{reply:?}"
     );
 }
 
@@ -744,6 +765,7 @@ async fn a_waiting_joiner_is_told_how_its_join_stands() {
     let redeem = |secret| JoinMessage::Redeem {
         secret,
         info: j.seal(Domain::MemberInfo, &info_of(&j)),
+        max_members: MAX_MEMBERS as u16,
     };
     let invite = |secret| n.submit(create_invite(invite_id(&secret)));
     invite([10; 32]).await.unwrap();
@@ -787,6 +809,7 @@ async fn a_waiting_joiner_is_told_how_its_join_stands() {
             JoinMessage::Redeem {
                 secret: [99; 32],
                 info: stranger.seal(Domain::MemberInfo, &info_of(&stranger)),
+                max_members: MAX_MEMBERS as u16,
             },
         )
         .await
@@ -1076,6 +1099,7 @@ async fn a_member_without_permissions_uses_the_mesh_but_cant_change_it() {
             JoinMessage::Redeem {
                 secret: [1; 32],
                 info: joiner.seal(Domain::MemberInfo, &info_of(&joiner)),
+                max_members: MAX_MEMBERS as u16,
             },
         )
         .await
@@ -1722,10 +1746,11 @@ async fn certified_shrinks_can_progress_from_four_to_three_to_two_and_grow_again
                     },
                     ..Default::default()
                 };
+                let agreed = observer.agreed();
                 observer
                     .soft
                     .lock()
-                    .merge(soft_entry(&peer.identity, state), |_| true);
+                    .merge(soft_entry(&peer.identity, state), agreed.state());
             }
             for peer in nodes {
                 if !reachable.contains(&peer.me) {

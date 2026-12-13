@@ -18,8 +18,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use cheesecloth_core::{
     Domain, NodeId, now_ms,
     state::{
-        ClusterState, Command, CommandError, DEFAULT_CATCH_UP_DAYS, Outcome, Permission, Request,
-        Response, SignedCommand, invite_id,
+        ClusterState, Command, CommandError, DEFAULT_CATCH_UP_DAYS, MAX_STATE_BYTES, Outcome,
+        Permission, Request, Response, SignedCommand, invite_id,
     },
 };
 use pnyx::{Change, Options, Reply, propose};
@@ -49,9 +49,6 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// hasn't learned yet, but a live member catches up within seconds. The limit
 /// bounds the slots a faulty member can make an acceptor keep on disk.
 const MAX_CONFIGS_AHEAD: u64 = 8;
-/// Leave room in the 1 MiB wire limit for a candidate, its certified base,
-/// up to 256 KiB of transitions, and the compact quorum evidence.
-pub(super) const MAX_STATE_BYTES: usize = 320 << 10;
 /// How long a leaving node tries to hand the agreed state over.
 const HAND_OFF_DEADLINE: Duration = Duration::from_secs(30);
 /// How often a leaving node starts again because it was made an acceptor
@@ -496,7 +493,8 @@ impl Node {
                     let proof = proof.context("accept requires a verification certificate")?;
                     let learned = acceptor.acceptor().learned().context("no trusted state")?;
                     let trusted = super::round::config_for(&learned.value, value.config.number);
-                    proof.check_config(trusted, true)?;
+                    let states = [&learned.value.value, &value.value];
+                    proof.check_config(trusted, true, proof::Keys(&states))?;
                     if proof.ballot != *ballot || proof.header != Header::of(cluster_id, value) {
                         bail!("accept proof mismatch");
                     }
@@ -568,12 +566,12 @@ impl Node {
     /// lists only members with the vote permission, the inviter first if it
     /// has it, as the inviter knows its invite.
     fn check_redemption(&self, command: &SignedCommand) -> Option<CommandError> {
-        let body = command.open(Domain::Command).ok()?;
+        let agreed = self.agreed();
+        let st = agreed.state();
+        let body = st.open_command(command).ok()?;
         let Command::RedeemInvite { secret, .. } = &body.command else {
             return None;
         };
-        let agreed = self.agreed();
-        let st = agreed.state();
         if !st.has(&command.signer, Permission::Vote) {
             return Some(CommandError::MissingPermission(Permission::Vote));
         }
@@ -619,9 +617,14 @@ impl Node {
                         return Ok(());
                     }
                     let mut stored = self.transitions.lock().clone();
-                    let mut trusted = stored.trusted(&current.value, &learned.cert);
+                    // The acceptors of the transitions are members of the new
+                    // state or of this node's, or were removed in the last
+                    // `catch_up_days` (see `ClusterState::former`).
+                    let states = [chosen.state(), current.state()];
+                    let keys = proof::Keys(&states);
+                    let mut trusted = stored.trusted(&current.value, &learned.cert, keys);
                     let mut changed = false;
-                    for t in trusted.follow_all(self.cluster_id, &transitions)? {
+                    for t in trusted.follow_all(self.cluster_id, &transitions, keys)? {
                         changed |= stored.insert(t.clone());
                     }
                     let checked = cert.check_proves(
@@ -793,16 +796,19 @@ impl Node {
     /// The latest configuration whose acceptors this node can check proofs
     /// against: its state's, and the ones its transitions lead to.
     fn frontier(&self) -> u64 {
-        self.trusted().frontier()
+        self.trusted(None).frontier()
     }
 
     /// The acceptor sets this node trusts (see `Trusted`): those of its
     /// agreed state and its proof, and the ones its transitions lead to.
-    pub(super) fn trusted(&self) -> Trusted {
+    /// The acceptors' keys come from its agreed state, and from `with`, a
+    /// newer state it is checking, if any.
+    pub(super) fn trusted(&self, with: Option<&ClusterState>) -> Trusted {
         let learned = self.learned();
+        let states: Vec<&ClusterState> = with.into_iter().chain([learned.chosen.state()]).collect();
         self.transitions
             .lock()
-            .trusted(&learned.chosen.value, &learned.cert)
+            .trusted(&learned.chosen.value, &learned.cert, proof::Keys(&states))
     }
 
     /// Fetches the agreed state from `from`, which holds `version`, if that's

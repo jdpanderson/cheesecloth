@@ -86,7 +86,8 @@ macro_rules! bytes32_id {
 }
 
 bytes32_id!(
-    /// A node's identity: its ed25519 public key.
+    /// A node's identity: a hash of its public key (see
+    /// `PublicKey::node_id`).
     NodeId
 );
 

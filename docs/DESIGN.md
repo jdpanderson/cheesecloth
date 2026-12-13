@@ -26,10 +26,14 @@ The CLI and desktop apps talk to the daemon through the
 
 ## Identity and state
 
-At first start, a node makes an Ed25519 identity and a WireGuard key. Its node
-ID is its Ed25519 public key. Its signed member record ties that ID to its
-WireGuard key, name and addresses. Keys are kept after leaving, and are never
-rotated.
+At first start, a node makes an identity key and a WireGuard key. The
+identity key is an ML-DSA-65 key and an ECDSA P-384 key, and a signature is
+valid only if both parts are (see [HYBRID-IDENTITY.md](HYBRID-IDENTITY.md)).
+Its node ID is a BLAKE3 hash of its public key. Its signed member record
+holds that key, and ties it to its WireGuard key, name and addresses. Keys
+are kept after leaving, and are never rotated. The agreed state keeps a
+removed member's key for `catch_up_days`, so the proofs it signed can still
+be checked.
 
 The cluster ID is a hash of the first signed command. Every later command
 signs it.
@@ -44,8 +48,9 @@ There is no full history of changes. Each member record says who admitted it.
 
 ## Control plane
 
-Each node has one UDP socket for QUIC. A node checks each peer's Ed25519 key,
-and only members may use member services. Non-members may only redeem an
+Each node has one UDP socket for QUIC. In the TLS handshake, each node proves
+it holds the key that its node ID is a hash of, and only members may use
+member services. Non-members may only redeem an
 invite or ask about their own join.
 
 QUIC uses TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768). It
@@ -78,7 +83,7 @@ public relays are trusted.
 
 ### Protocol
 
-The ALPN is `cheesecloth/2`, and messages use Postcard. Each stream starts
+The ALPN is `cheesecloth/3`, and messages use Postcard. Each stream starts
 with its kind, the cluster ID and the sender's clock.
 
 | Stream | Use |
@@ -169,7 +174,9 @@ Daemon options, such as ports, are local and are not settings.
 | `buffer_nodes` | `0` | Voters that may be offline while changes still work, from 0 to 3. |
 | `catch_up_days` | `30` | Days to keep configuration proofs, from 1 to 3650. |
 
-`ipv4_range` and `ipv6_prefix` can be read, but not changed.
+`ipv4_range`, `ipv6_prefix` and `max_members` can be read, but not
+changed. `max_members` is the founder's build limit (see
+[HYBRID-IDENTITY.md](HYBRID-IDENTITY.md#size-limits)).
 
 ## WireGuard and NAT traversal
 
@@ -256,13 +263,15 @@ connections.
 
 | Resource | Limit |
 | --- | --- |
-| Agreed state | 320 KiB |
-| Request or response | 1 MiB |
+| Members | `MAX_MEMBERS`, set when built: 256 |
+| Agreed state | 10 KiB per member of `MAX_MEMBERS`: 2.5 MiB |
+| Request or response | Two agreed states and 2 MiB: 7 MiB |
 | Requests over 64 KiB | 2 at a time per member connection |
 | Streams per member connection | 32 two-way, 16 one-way |
 | Unread data per stream | 256 KiB |
 | Join request | 64 KiB |
-| Proofs per fetch | 256 KiB |
+| Proofs per message | 1 MiB |
+| Keys of removed members | `MAX_MEMBERS`, each for `catch_up_days` and a day |
 | Soft state per node | 128 KiB, 32 addresses per list, 1,024 connections or observations |
 | Soft-state batch | 256 KiB |
 | Soft state from unknown members | 256 entries |

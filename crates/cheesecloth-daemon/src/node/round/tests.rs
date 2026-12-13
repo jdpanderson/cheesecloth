@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::ballot;
+use crate::testing::{ballot, members_of};
 use cheesecloth_core::Identity;
 use pnyx::{Acceptor, store::Stored};
 
@@ -276,6 +276,9 @@ fn certificate(
 #[test]
 fn signed_prepare_evidence_rejects_fabrication_replay_and_duplicates() {
     let (ids, value, cluster) = setup();
+    let st = members_of(&ids);
+    let states = [&st];
+    let keys = Keys(&states);
     let previous = ballot(1, ids[0].node_id());
     let ballot = ballot(2, ids[0].node_id());
     let c = certificate(&ids, &value, cluster, &previous);
@@ -290,10 +293,10 @@ fn signed_prepare_evidence_rejects_fabrication_replay_and_duplicates() {
         .map(|id| id.seal(Domain::Promise, &p))
         .collect();
     assert_eq!(
-        promises(cluster, &value.config, &ballot, &evidence).unwrap(),
+        promises(cluster, &value.config, &ballot, &evidence, keys).unwrap(),
         Some(c)
     );
-    assert!(promises(cluster, &value.config, &ballot, &evidence[..2]).is_err());
+    assert!(promises(cluster, &value.config, &ballot, &evidence[..2], keys).is_err());
     assert!(
         promises(
             cluster,
@@ -303,38 +306,42 @@ fn signed_prepare_evidence_rejects_fabrication_replay_and_duplicates() {
                 evidence[0].clone(),
                 evidence[0].clone(),
                 evidence[1].clone()
-            ]
+            ],
+            keys
         )
         .is_err()
     );
     let wrong_ballot = crate::testing::ballot(3, ballot.node);
-    assert!(promises(cluster, &value.config, &wrong_ballot, &evidence).is_err());
-    assert!(promises(ClusterId([8; 32]), &value.config, &ballot, &evidence).is_err());
+    assert!(promises(cluster, &value.config, &wrong_ballot, &evidence, keys).is_err());
+    assert!(promises(ClusterId([8; 32]), &value.config, &ballot, &evidence, keys).is_err());
     let mut forged = p.clone();
     forged.accepted.as_mut().unwrap().ballot.counter = 99;
     let mut bad = evidence.clone();
     bad[0] = ids[0].seal(Domain::Promise, &forged);
-    assert!(promises(cluster, &value.config, &ballot, &bad).is_err());
+    assert!(promises(cluster, &value.config, &ballot, &bad, keys).is_err());
     forged = p;
     let cert = forged.accepted.as_mut().unwrap();
     cert.sigs.retain(|id, _| *id == ids[0].node_id());
     bad[0] = ids[0].seal(Domain::Promise, &forged);
-    assert!(promises(cluster, &value.config, &ballot, &bad).is_err());
+    assert!(promises(cluster, &value.config, &ballot, &bad, keys).is_err());
 }
 
 #[test]
 fn verification_and_acceptance_have_separate_signature_domains() {
     let (ids, value, cluster) = setup();
+    let st = members_of(&ids);
+    let states = [&st];
+    let keys = Keys(&states);
     let ballot = ballot(1, ids[0].node_id());
     let mut c = certificate(&ids, &value, cluster, &ballot);
-    c.check_config(&value.config, true).unwrap();
-    assert!(c.check_config(&value.config, false).is_err());
+    c.check_config(&value.config, true, keys).unwrap();
+    assert!(c.check_config(&value.config, false, keys).is_err());
     c.verified = false;
-    assert!(c.check_config(&value.config, false).is_err());
+    assert!(c.check_config(&value.config, false, keys).is_err());
     c.verified = true;
     let mut downgraded = value.config.clone();
     downgraded.protected = false;
-    assert!(c.check_config(&downgraded, true).is_err());
+    assert!(c.check_config(&downgraded, true, keys).is_err());
 }
 
 #[test]

@@ -205,8 +205,12 @@ impl Net {
         // The destination answered; if the answer doesn't check out, treat it
         // as lost (the request may have run).
         let bad = |why: &str| CallError::Lost(anyhow!("{why}"));
+        let key = self
+            .dir()
+            .member_key(&to)
+            .ok_or_else(|| bad("the destination is no longer a member"))?;
         let env = signed
-            .open(Domain::Forwarded)
+            .open(Domain::Forwarded, &key)
             .map_err(|_| bad("badly signed response"))?;
         if !(signed.signer == to && env.from == to && env.to == self.0.me) {
             return Err(bad("response from the wrong node"));
@@ -230,7 +234,10 @@ impl Net {
             self.dir().is_relay(&self.0.me),
             "relaying is disabled on this node"
         );
-        let env = req.envelope.open(Domain::Forwarded)?;
+        // The peer proved it holds this key when the connection was made.
+        let env = req
+            .envelope
+            .open(Domain::Forwarded, &tls::peer_key(from_conn)?)?;
         ensure!(
             req.envelope.signer == peer && env.from == peer,
             "can only forward own messages"
@@ -274,12 +281,15 @@ impl Net {
         handler: Arc<dyn Handler>,
         signed: Signed<Envelope>,
     ) -> Result<Vec<u8>> {
-        let env = signed.open(Domain::Forwarded)?;
+        let key = self
+            .dir()
+            .member_key(&signed.signer)
+            .context("sender is not a member")?;
+        let env = signed.open(Domain::Forwarded, &key)?;
         let cluster = self.cluster_id().context("not in a cluster")?;
         ensure!(env.cluster == cluster, "wrong cluster");
         ensure!(env.to == self.0.me, "not addressed to this node");
         ensure!(signed.signer == env.from, "sender mismatch");
-        ensure!(self.dir().is_member(&env.from), "sender is not a member");
         self.check_fresh(env.from, env.seq)?;
         // The envelope's sequence number carries the sender's clock.
         self.record_clock(env.from, seq_ms(env.seq) as i64 - now_ms() as i64);

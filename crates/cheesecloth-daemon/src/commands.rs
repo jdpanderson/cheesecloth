@@ -119,7 +119,10 @@ impl Daemon {
                         joiner,
                         permissions,
                     } => {
-                        let info = joiner.open(Domain::MemberInfo).ok();
+                        let info = joiner
+                            .decode()
+                            .ok()
+                            .and_then(|i: MemberInfo| joiner.open(Domain::MemberInfo, &i.key).ok());
                         (
                             ProposalKindView::Join,
                             Some(joiner.signer),

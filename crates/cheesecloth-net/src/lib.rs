@@ -28,7 +28,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use cheesecloth_core::{ClusterId, Identity, NAT_KEEPALIVE_SECS, NodeId};
+use cheesecloth_core::{ClusterId, Identity, NAT_KEEPALIVE_SECS, NodeId, PublicKey};
 use parking_lot::Mutex;
 use quinn::{Connection, Endpoint, EndpointConfig, TransportConfig, VarInt};
 use serde::{Deserialize, Serialize};
@@ -38,9 +38,9 @@ pub use wire::CallError;
 #[doc(hidden)]
 pub use wire::raw;
 
-/// Application payload budget. Reserve space under the 1 MiB stream limit
-/// for signed forwarding envelopes, result framing and the response clock.
-pub const MAX_PAYLOAD: usize = wire::MAX_MESSAGE - 1024;
+/// Application payload budget. Reserve space under the stream limit for
+/// signed forwarding envelopes, result framing and the response clock.
+pub const MAX_PAYLOAD: usize = wire::MAX_MESSAGE - cheesecloth_core::MAX_SIGNATURE_LEN - 1024;
 /// The largest soft-state push (see `Net::push_state`).
 pub const MAX_STATE_PAYLOAD: usize = 256 << 10;
 
@@ -53,6 +53,9 @@ const CLOCK_FRESH_FOR: Duration = Duration::from_secs(300);
 pub trait Directory: Send + Sync + 'static {
     fn cluster_id(&self) -> Option<ClusterId>;
     fn is_member(&self, node: &NodeId) -> bool;
+    /// The public key of `node`, if it is a member. It checks the messages
+    /// that `node` sends through relays.
+    fn member_key(&self, node: &NodeId) -> Option<PublicKey>;
     /// Whether `node` accepts control-plane forwarding requests. For the
     /// local node this must reflect its current policy, not a cached record.
     fn is_relay(&self, node: &NodeId) -> bool;

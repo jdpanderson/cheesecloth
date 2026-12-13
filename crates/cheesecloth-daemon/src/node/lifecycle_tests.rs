@@ -125,6 +125,7 @@ async fn a_successful_fetch_without_verified_progress_backs_off_the_source() {
     daemon.init(None).await.unwrap();
     let node = daemon.node().unwrap();
     node.lifetime.stop_tasks().await;
+    let agreed = node.agreed();
     assert!(node.soft.lock().merge(
         testing::soft_entry(
             &node.identity,
@@ -134,7 +135,7 @@ async fn a_successful_fetch_without_verified_progress_backs_off_the_source() {
                 ..Default::default()
             }
         ),
-        |_| true
+        agreed.state()
     ));
     node.fetch_from(node.me, u64::MAX);
     testing::within(async {

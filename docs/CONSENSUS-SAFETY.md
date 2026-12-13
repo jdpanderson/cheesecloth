@@ -118,9 +118,9 @@ ballot, state version, time, hash, and any next configuration. Vote counts come
 from a trusted configuration, never from a peer's claim. A certificate holds
 headers and signatures, not the evidence of earlier rounds.
 
-Compared to plain CASPaxos, this adds one exchange and one disk write. State is
-capped at 320 KiB, so a candidate, its base and evidence fit in the 1 MiB
-message limit. See also
+Compared to plain CASPaxos, this adds one exchange and one disk write. The
+message limit follows from the state's limit, so a candidate, its base and
+evidence fit in one message. See also
 [resource bounds](DESIGN.md#discovery-and-resource-bounds).
 
 ## Validation and limits
@@ -150,4 +150,4 @@ Neither proves this code. Cheesecloth is not PBFT, and does not have PBFT's
 liveness.
 
 Wire and disk formats may change during development. The control protocol is
-`cheesecloth/2`. Older versions can't join.
+`cheesecloth/3`. Older versions can't join.

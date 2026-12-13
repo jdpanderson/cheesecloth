@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use cheesecloth_core::{
     ClusterId,
     fs::{load_or_create_key, sync_dir, write_private},
@@ -156,8 +156,11 @@ impl Files {
 
     /// Loads the WireGuard private key, creating one if needed.
     pub fn load_or_create_wg_key(&self) -> Result<[u8; 32]> {
-        let generate = || cheesecloth_wg::generate_keypair().0;
-        Ok(load_or_create_key(&self.wg_key(), generate)?)
+        let path = self.wg_key();
+        let generate = || cheesecloth_wg::generate_keypair().0.to_vec();
+        load_or_create_key(&path, generate)?
+            .try_into()
+            .map_err(|_| anyhow!("{} must be 32 bytes", path.display()))
     }
 }
 

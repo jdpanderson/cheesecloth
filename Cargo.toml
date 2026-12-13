@@ -20,13 +20,14 @@ cheesecloth-wg = { path = "crates/cheesecloth-wg" }
 cheesecloth-daemon = { path = "crates/cheesecloth-daemon" }
 
 anyhow = "1"
+# ML-DSA signing with a context needs "unstable".
+aws-lc-rs = { version = "1.20", features = ["unstable"] }
 blake3 = "1"
 clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 gotatun = { version = "0.11.0", default-features = false, features = ["device", "aws-lc-rs"] }
 hostname = "0.4"
-ed25519-dalek = "3"
 if-addrs = "0.16"
 ipnet = { version = "2", features = ["serde"] }
 # The network type of GotaTun's peer API.

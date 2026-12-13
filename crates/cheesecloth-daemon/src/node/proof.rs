@@ -10,8 +10,8 @@ use std::{collections::BTreeMap, io, path::Path};
 
 use anyhow::{Result, bail};
 use cheesecloth_core::{
-    ClusterId, Domain, Identity, NodeId, Signature,
-    state::{ClusterState, MAX_ACCEPTORS, MIN_PROTECTED_ACCEPTORS},
+    ClusterId, Domain, Identity, NodeId, PublicKey, Signature,
+    state::{ClusterState, MAX_ACCEPTORS, MAX_TRANSITION_BYTES, MIN_PROTECTED_ACCEPTORS},
     verify,
 };
 use pnyx::{Ballot, Config};
@@ -19,10 +19,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Agreed, Chosen};
 use crate::files;
-
-/// The most bytes of transitions sent with a state. A message may be 1 MiB,
-/// and a state 320 KiB.
-const MAX_TRANSITION_BYTES: usize = 256 << 10;
 
 /// The complete value context that voters sign, with a hash of the state body.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -58,6 +54,24 @@ impl Header {
             next: None,
             ..self.clone()
         })
+    }
+}
+
+/// Where the keys of acceptors are looked up: states, in order. A node ID
+/// is a hash of its key, so a key from any state, even one not checked yet,
+/// is the right key if its hash is the node ID (see `cheesecloth_core::verify`).
+/// A state has the keys of its members, and of the members removed in the
+/// last `catch_up_days` (see `ClusterState::key`).
+#[derive(Clone, Copy)]
+pub struct Keys<'a>(pub &'a [&'a ClusterState]);
+
+impl<'a> Keys<'a> {
+    /// The key of `node`: the first whose hash is `node`.
+    pub fn get(&self, node: &NodeId) -> Option<&'a PublicKey> {
+        self.0
+            .iter()
+            .filter_map(|s| s.key(node))
+            .find(|k| k.node_id() == *node)
     }
 }
 
@@ -109,13 +123,17 @@ impl Certificate {
         }
     }
 
-    pub fn check_signer(&self, signer: &NodeId) -> Result<()> {
+    pub fn check_signer(&self, signer: &NodeId, keys: Keys<'_>) -> Result<()> {
         let sig = self
             .sigs
             .get(signer)
             .ok_or_else(|| anyhow::anyhow!("missing signature"))?;
+        let key = keys
+            .get(signer)
+            .ok_or_else(|| anyhow::anyhow!("the signer's key is unknown"))?;
         verify(
             signer,
+            key,
             Self::domain(self.verified),
             &Self::message(&self.header, &self.ballot),
             sig,
@@ -124,8 +142,14 @@ impl Certificate {
     }
 
     /// Checks the phase, complete trusted configuration and quorum signatures.
-    /// Signatures from outside the configuration do not count.
-    pub fn check_config(&self, config: &Config<NodeId>, verified: bool) -> Result<()> {
+    /// Signatures from outside the configuration, or by acceptors whose keys
+    /// aren't in `keys`, do not count.
+    pub fn check_config(
+        &self,
+        config: &Config<NodeId>,
+        verified: bool,
+        keys: Keys<'_>,
+    ) -> Result<()> {
         if !valid_config(config) {
             bail!("invalid voter configuration");
         }
@@ -138,7 +162,9 @@ impl Certificate {
             .iter()
             .filter(|(a, sig)| {
                 config.acceptors.contains(a)
-                    && verify(a, Self::domain(self.verified), &message, sig).is_ok()
+                    && keys.get(a).is_some_and(|key| {
+                        verify(a, key, Self::domain(self.verified), &message, sig).is_ok()
+                    })
             })
             .count();
         let need = config.quorum();
@@ -182,6 +208,10 @@ impl Certificate {
     /// Member records that are the same as in `checked`, a state this node
     /// already checked, aren't checked again (see
     /// `ClusterState::verify_members`).
+    ///
+    /// The acceptors' keys come from `chosen` itself, then from `checked`:
+    /// a member that is removed closes its acceptor set (see
+    /// `ClusterState::former`), so `chosen` holds the keys of its own set.
     pub fn check_proves(
         &self,
         cluster_id: ClusterId,
@@ -190,9 +220,14 @@ impl Certificate {
         checked: Option<&ClusterState>,
     ) -> Result<()> {
         same_cluster(cluster_id, chosen, self)?;
+        let states: Vec<&ClusterState> = [Some(chosen.state()), checked]
+            .into_iter()
+            .flatten()
+            .collect();
+        let keys = Keys(&states);
         match trust {
-            Trust::SelfCertified => self.check_config(&self.header.config, false)?,
-            Trust::Sets(trusted) => trusted.check(self)?,
+            Trust::SelfCertified => self.check_config(&self.header.config, false, keys)?,
+            Trust::Sets(trusted) => trusted.check(self, keys)?,
         }
         if !self.proves(chosen) {
             bail!("the proof is for another value");
@@ -277,7 +312,7 @@ impl Trusted {
     }
 
     /// Checks `cert` against the trusted set of its configuration.
-    pub fn check(&self, cert: &Certificate) -> Result<()> {
+    pub fn check(&self, cert: &Certificate, keys: Keys<'_>) -> Result<()> {
         let number = cert.header.config.number;
         let Some(set) = self.0.get(&number) else {
             bail!(
@@ -286,16 +321,16 @@ impl Trusted {
                 self.frontier()
             );
         };
-        cert.check_config(set, false)
+        cert.check_config(set, false, keys)
     }
 
     /// Checks `transition`, a closing value's certificate for the frontier,
     /// and then trusts the set it names.
-    pub fn follow(&mut self, transition: &Certificate) -> Result<()> {
+    pub fn follow(&mut self, transition: &Certificate, keys: Keys<'_>) -> Result<()> {
         let Some(next) = &transition.header.next else {
             bail!("not a transition");
         };
-        self.check(transition)?;
+        self.check(transition, keys)?;
         if next.number != transition.header.config.number + 1 || !valid_config(next) {
             bail!("invalid successor configuration");
         }
@@ -312,6 +347,7 @@ impl Trusted {
         &mut self,
         cluster_id: ClusterId,
         transitions: &'a [Certificate],
+        keys: Keys<'_>,
     ) -> Result<Vec<&'a Certificate>> {
         let mut ordered: Vec<&Certificate> = transitions.iter().collect();
         ordered.sort_by_key(|t| t.header.config.number);
@@ -321,7 +357,7 @@ impl Trusted {
                 bail!("transition from another cluster");
             }
             if t.header.config.number == self.frontier() {
-                self.follow(t)?;
+                self.follow(t, keys)?;
                 followed.push(t);
             }
         }
@@ -358,10 +394,10 @@ impl Transitions {
     /// The acceptor sets trusted from `latest`, a state this node has
     /// checked, and `proof`, its certificate: theirs, and the ones the stored
     /// transitions lead to.
-    pub fn trusted(&self, latest: &Agreed, proof: &Certificate) -> Trusted {
+    pub fn trusted(&self, latest: &Agreed, proof: &Certificate, keys: Keys<'_>) -> Trusted {
         let mut trusted = Trusted::new(latest, proof);
         for t in self.0.range(trusted.frontier()..).map(|(_, t)| t) {
-            if t.header.config.number != trusted.frontier() || trusted.follow(t).is_err() {
+            if t.header.config.number != trusted.frontier() || trusted.follow(t, keys).is_err() {
                 break;
             }
         }

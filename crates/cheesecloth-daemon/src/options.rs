@@ -8,7 +8,7 @@ use std::{
 };
 
 use cheesecloth_core::{
-    NodeId, WgKey,
+    PublicKey, WgKey,
     state::{MAX_NAME_LEN, MemberInfo},
 };
 use cheesecloth_wg::BackendKind;
@@ -109,13 +109,14 @@ impl Options {
     /// and WireGuard port), with what the caller has found out.
     pub(crate) fn member_info(
         &self,
-        node_id: NodeId,
+        key: &PublicKey,
         wg_key: WgKey,
         control_addrs: Vec<SocketAddr>,
         relay: bool,
     ) -> MemberInfo {
         MemberInfo {
-            node_id,
+            node_id: key.node_id(),
+            key: key.clone(),
             wg_key,
             name: self.name.clone(),
             control_addrs,

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use cheesecloth_core::{ClusterId, Identity, NodeId, token::TokenPeer};
+use cheesecloth_core::{ClusterId, Identity, NodeId, PublicKey, token::TokenPeer};
 use cheesecloth_net::{BoxFuture, Directory, Handler, Net, NetOptions, raw};
 
 const T: Duration = Duration::from_secs(5);
@@ -21,6 +21,8 @@ const CLUSTER: ClusterId = ClusterId([42; 32]);
 struct Dir {
     cluster: Option<ClusterId>,
     members: Mutex<HashSet<NodeId>>,
+    /// The key of every node made by `node_with`.
+    keys: Mutex<HashMap<NodeId, PublicKey>>,
     addrs: Mutex<HashMap<NodeId, SocketAddr>>,
     /// Nodes that can't be dialled directly (as if behind NAT).
     hidden: Mutex<HashSet<NodeId>>,
@@ -35,6 +37,12 @@ impl Directory for Dir {
     }
     fn is_member(&self, node: &NodeId) -> bool {
         self.members.lock().unwrap().contains(node)
+    }
+    fn member_key(&self, node: &NodeId) -> Option<PublicKey> {
+        if !self.is_member(node) {
+            return None;
+        }
+        self.keys.lock().unwrap().get(node).cloned()
     }
     fn is_relay(&self, node: &NodeId) -> bool {
         self.relays.lock().unwrap().contains(node)
@@ -98,7 +106,8 @@ impl Handler for Echo {
                 return std::future::pending().await;
             }
             if service == 96 {
-                return Ok(vec![0; 1 << 20]);
+                // Longer than a message may be, with all its framing.
+                return Ok(vec![0; cheesecloth_net::MAX_PAYLOAD + (8 << 10)]);
             }
             if service == 99 {
                 return Err("refused".into());
@@ -149,6 +158,10 @@ fn options() -> NetOptions {
 fn node_with(dir: &Arc<Dir>, opts: NetOptions) -> Node {
     let identity = Arc::new(Identity::generate());
     let id = identity.node_id();
+    dir.keys
+        .lock()
+        .unwrap()
+        .insert(id, identity.public_key().clone());
     let bound = Net::bind(opts, identity).unwrap();
     let handler = Arc::new(Echo {
         me: id,
@@ -352,7 +365,7 @@ async fn soft_state_pushes_are_limited_to_one_batch() {
     assert!(a.net.push_state(b.id, &too_big).await.is_err());
 
     // A member that sends one anyway is not heard.
-    let id = Identity::generate();
+    let id = Arc::new(Identity::generate());
     dir.members.lock().unwrap().insert(id.node_id());
     let conn = raw_connect(&b, &id).await;
     for body in [&too_big[..], b"fits"] {
@@ -468,12 +481,12 @@ fn strict_with(
 }
 
 /// A bare QUIC connection from a fresh (non-member) key.
-async fn raw_connect(to: &Node, as_id: &Identity) -> quinn::Connection {
+async fn raw_connect(to: &Node, as_id: &Arc<Identity>) -> quinn::Connection {
     raw_connect_via(to, as_id, "127.0.0.1").await
 }
 
 /// Like `raw_connect`, from and to the loopback address `ip`.
-async fn raw_connect_via(to: &Node, as_id: &Identity, ip: &str) -> quinn::Connection {
+async fn raw_connect_via(to: &Node, as_id: &Arc<Identity>, ip: &str) -> quinn::Connection {
     let ip: std::net::IpAddr = ip.parse().unwrap();
     // Not `Endpoint::client`: it makes a `::1` socket dual-stack, which fails
     // on Windows (https://github.com/quinn-rs/quinn/issues/2682).
@@ -502,7 +515,7 @@ async fn idle_guests_are_closed() {
     let dir = cluster();
     let a = strict(&dir, Duration::from_millis(300), 64);
     dir.members.lock().unwrap().insert(a.id);
-    let conn = raw_connect(&a, &Identity::generate()).await;
+    let conn = raw_connect(&a, &Arc::new(Identity::generate())).await;
     assert_closed(&conn, "an idle non-member connection must be closed").await;
 }
 
@@ -511,7 +524,7 @@ async fn stalled_guest_requests_time_out() {
     let dir = cluster();
     let a = strict(&dir, Duration::from_secs(30), 64);
     dir.members.lock().unwrap().insert(a.id);
-    let conn = raw_connect(&a, &Identity::generate()).await;
+    let conn = raw_connect(&a, &Arc::new(Identity::generate())).await;
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     send.write_all(&[4, 42, 42]).await.unwrap(); // a partial header, then nothing
     let resp = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(1 << 16))
@@ -541,12 +554,12 @@ async fn guests_are_capped() {
     let dir = cluster();
     let a = strict(&dir, Duration::from_secs(30), 2);
     dir.members.lock().unwrap().insert(a.id);
-    let _g1 = raw_connect(&a, &Identity::generate()).await;
-    let _g2 = raw_connect(&a, &Identity::generate()).await;
-    let g3 = raw_connect(&a, &Identity::generate()).await;
+    let _g1 = raw_connect(&a, &Arc::new(Identity::generate())).await;
+    let _g2 = raw_connect(&a, &Arc::new(Identity::generate())).await;
+    let g3 = raw_connect(&a, &Arc::new(Identity::generate())).await;
     assert_closed(&g3, "a third guest must be refused").await;
     // Members aren't guests: they still get in.
-    let m = Identity::generate();
+    let m = Arc::new(Identity::generate());
     dir.members.lock().unwrap().insert(m.node_id());
     let conn = raw_connect(&a, &m).await;
     assert_kept(&conn, "a member is not a guest").await;
@@ -560,17 +573,17 @@ async fn guests_are_capped_per_address() {
         o.max_guests_per_addr = 2;
     });
     dir.members.lock().unwrap().insert(a.id);
-    let _g1 = raw_connect_via(&a, &Identity::generate(), "127.0.0.1").await;
-    let _g2 = raw_connect_via(&a, &Identity::generate(), "127.0.0.1").await;
-    let g3 = raw_connect_via(&a, &Identity::generate(), "127.0.0.1").await;
+    let _g1 = raw_connect_via(&a, &Arc::new(Identity::generate()), "127.0.0.1").await;
+    let _g2 = raw_connect_via(&a, &Arc::new(Identity::generate()), "127.0.0.1").await;
+    let g3 = raw_connect_via(&a, &Arc::new(Identity::generate()), "127.0.0.1").await;
     assert_closed(&g3, "a third guest from one address must be refused").await;
     // A guest from another address is accepted.
-    let other = raw_connect_via(&a, &Identity::generate(), "::1").await;
+    let other = raw_connect_via(&a, &Arc::new(Identity::generate()), "::1").await;
     assert_kept(&other, "another address has room").await;
     // A guest that leaves frees its place.
     drop(_g1);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let g4 = raw_connect_via(&a, &Identity::generate(), "127.0.0.1").await;
+    let g4 = raw_connect_via(&a, &Arc::new(Identity::generate()), "127.0.0.1").await;
     assert_kept(&g4, "room after a guest left").await;
 }
 
@@ -581,7 +594,7 @@ async fn a_node_can_bind_one_ipv6_address() {
         o.bind = "[::1]:0".parse().unwrap()
     });
     dir.members.lock().unwrap().insert(a.id);
-    let conn = raw_connect_via(&a, &Identity::generate(), "::1").await;
+    let conn = raw_connect_via(&a, &Arc::new(Identity::generate()), "::1").await;
     assert!(conn.close_reason().is_none());
 }
 
@@ -592,7 +605,7 @@ async fn busy_guests_are_closed_after_a_while() {
         o.guest_lifetime = Duration::from_millis(1500)
     });
     dir.members.lock().unwrap().insert(a.id);
-    let conn = raw_connect(&a, &Identity::generate()).await;
+    let conn = raw_connect(&a, &Arc::new(Identity::generate())).await;
     // Always a request in progress, so never idle.
     let c = conn.clone();
     tokio::spawn(async move {
@@ -612,7 +625,7 @@ async fn a_guest_that_becomes_a_member_is_kept() {
     let dir = cluster();
     let a = strict(&dir, Duration::from_millis(300), 64);
     dir.members.lock().unwrap().insert(a.id);
-    let late = Identity::generate();
+    let late = Arc::new(Identity::generate());
     let conn = raw_connect(&a, &late).await;
     // Served as a guest for now.
     let e = raw_request(&conn, 1, b"").await.unwrap_err();
@@ -646,10 +659,10 @@ async fn guests_get_few_streams_and_members_many() {
     let dir = cluster();
     // Idle long enough that the guest isn't closed while the test runs.
     let a = strict(&dir, Duration::from_secs(5), 64);
-    let m = Identity::generate();
+    let m = Arc::new(Identity::generate());
     dir.members.lock().unwrap().extend([a.id, m.node_id()]);
 
-    let guest = raw_connect(&a, &Identity::generate()).await;
+    let guest = raw_connect(&a, &Arc::new(Identity::generate())).await;
     let _open = (
         guest.open_bi().await.unwrap(),
         guest.open_bi().await.unwrap(),
@@ -667,7 +680,7 @@ async fn guests_get_few_streams_and_members_many() {
     soon(member.open_uni()).await.unwrap().unwrap();
 
     // A guest that turns out to be a member gets a member's limits.
-    let late = Identity::generate();
+    let late = Arc::new(Identity::generate());
     let conn = raw_connect(&a, &late).await;
     dir.members.lock().unwrap().insert(late.node_id());
     tokio::time::timeout(Duration::from_secs(5), conn.open_uni())
@@ -851,7 +864,7 @@ async fn raw_request(conn: &quinn::Connection, kind: u8, body: &[u8]) -> Result<
 #[tokio::test]
 async fn members_only_streams_refuse_guests() {
     let (_dir, [a]) = members();
-    let conn = raw_connect(&a, &Identity::generate()).await;
+    let conn = raw_connect(&a, &Arc::new(Identity::generate())).await;
     for kind in [1, 3, 5, 6] {
         let e = raw_request(&conn, kind, b"").await.unwrap_err();
         assert!(e.contains("not a member"), "kind {kind}: {e}");
@@ -862,7 +875,7 @@ async fn members_only_streams_refuse_guests() {
 async fn malformed_member_requests_are_refused() {
     let dir = cluster();
     let a = node(&dir);
-    let m = Identity::generate();
+    let m = Arc::new(Identity::generate());
     dir.members.lock().unwrap().extend([a.id, m.node_id()]);
     let conn = raw_connect(&a, &m).await;
     for kind in [1, 3, 5, 6] {

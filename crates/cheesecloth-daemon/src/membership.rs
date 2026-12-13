@@ -8,7 +8,9 @@ use cheesecloth_core::{
     ClusterId, Domain,
     addr::random_ipv4_range,
     now_ms,
-    state::{ClusterState, Command, MemberInfo, Outcome, Request, Settings, SignedCommand},
+    state::{
+        ClusterState, Command, MAX_MEMBERS, MemberInfo, Outcome, Request, Settings, SignedCommand,
+    },
     token::{InviteToken, TokenPeer},
 };
 use cheesecloth_net::CallError;
@@ -170,7 +172,7 @@ impl Daemon {
             &ifaces,
         );
         self.opts.member_info(
-            self.node_id(),
+            self.identity.public_key(),
             cheesecloth_wg::public_key(&self.wg_private),
             control,
             self.opts.relay == RelayMode::Always,
@@ -264,6 +266,7 @@ impl Daemon {
         let msg = postcard::to_stdvec(&JoinMessage::Redeem {
             secret: token.secret,
             info,
+            max_members: MAX_MEMBERS as u16,
         })?;
         let mut errors = Vec::new();
         let mut reply = None;
@@ -335,6 +338,10 @@ impl Daemon {
                 // trusts the state: the proof need only be complete.
                 cert.check_proves(cluster_id, &state, Trust::SelfCertified, None)
                     .context("checking the proof of the state")?;
+                state
+                    .state()
+                    .fits_this_build()
+                    .map_err(anyhow::Error::msg)?;
                 let ipv4 = state
                     .state()
                     .members
@@ -385,6 +392,7 @@ impl Daemon {
                 let code = match &reason {
                     JoinRefusal::Command(e) => e.into(),
                     JoinRefusal::RejectedOrExpired => ErrorCode::JoinRejected,
+                    JoinRefusal::TooManyMembers { .. } => ErrorCode::UnsupportedNetwork,
                 };
                 bail!(ApiError::new(code, format!("join rejected: {reason}")))
             }

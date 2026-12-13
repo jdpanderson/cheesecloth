@@ -1,42 +1,52 @@
-//! TLS 1.3 with RFC 7250 raw Ed25519 public keys.
+//! TLS 1.3 with RFC 7250 raw public keys: each node's own composite key
+//! (ML-DSA-65 and ECDSA P-384, see `cheesecloth_core::identity`).
 //!
-//! - The dialler pins the exact key of the node it's calling.
-//! - The acceptor accepts any client that proves it holds an ed25519 key; the
-//!   application then decides what that key may do.
+//! - The dialler pins the node ID of the node it's calling. A node ID is a
+//!   hash of the key, so this pins the key.
+//! - The acceptor accepts any client that proves it holds a key; the
+//!   application then decides what that key's node may do.
+//!
+//! TLS has no code point for this scheme, so both sides use one from the
+//! private-use range (`SCHEME`). Only cheesecloth nodes speak this protocol
+//! (see `ALPN`), so it can't clash with anything.
 
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use cheesecloth_core::{ALPN, Identity, NodeId};
+use cheesecloth_core::{
+    ALPN, Domain, Identity, NodeId, PUBLIC_KEY_LEN, PublicKey, Signature, verify,
+};
 use quinn::{
     ClientConfig, Connection, ServerConfig, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
-    DigitallySignedStruct, DistinguishedName, SignatureScheme,
+    DigitallySignedStruct, DistinguishedName, SignatureAlgorithm, SignatureScheme,
     client::{
         AlwaysResolvesClientRawPublicKeys,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
     crypto::CryptoProvider,
-    pki_types::{
-        CertificateDer, PrivatePkcs8KeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime,
-    },
+    pki_types::{CertificateDer, ServerName, UnixTime},
     server::{
         AlwaysResolvesServerRawPublicKeys,
         danger::{ClientCertVerified, ClientCertVerifier},
     },
-    sign::CertifiedKey,
+    sign::{CertifiedKey, Signer, SigningKey},
 };
 
-/// DER prefix of an ed25519 SubjectPublicKeyInfo; the 32-byte key follows.
-const ED25519_SPKI_PREFIX: [u8; 12] = [
-    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+/// DER prefix of a SubjectPublicKeyInfo for `id-MLDSA65-ECDSA-P384-SHA512`
+/// (1.3.6.1.5.5.7.6.46, RFC 10073), with no parameters. The key follows,
+/// `PUBLIC_KEY_LEN` (2049) bytes.
+const SPKI_PREFIX: [u8; 21] = [
+    0x30, 0x82, 0x08, 0x12, // SEQUENCE, 2066 bytes
+    0x30, 0x0a, // SEQUENCE, 10 bytes
+    0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x2e, // the OID
+    0x03, 0x82, 0x08, 0x02, 0x00, // BIT STRING, 2050 bytes, no unused bits
 ];
-/// DER prefix of an ed25519 PKCS#8 v1 private key; the 32-byte seed follows.
-const ED25519_PKCS8_PREFIX: [u8; 16] = [
-    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-];
+
+/// The TLS signature scheme of a node's key, from the private-use range.
+const SCHEME: SignatureScheme = SignatureScheme::Unknown(0xfe46);
 
 /// The server name used when dialling. Ignored by the verifier: peers are
 /// identified by key only.
@@ -57,46 +67,94 @@ fn provider() -> Arc<CryptoProvider> {
     })
 }
 
-fn presented_key(der: &[u8]) -> Result<NodeId, rustls::Error> {
-    let bad = |why: &str| rustls::Error::General(format!("peer identity: {why}"));
-    let key = der
-        .strip_prefix(&ED25519_SPKI_PREFIX)
-        .ok_or(bad("not ed25519"))?;
-    Ok(NodeId(key.try_into().map_err(|_| bad("bad key length"))?))
+fn spki(key: &PublicKey) -> Vec<u8> {
+    [&SPKI_PREFIX[..], key.as_bytes()].concat()
 }
 
+fn presented_key(der: &[u8]) -> Result<PublicKey, rustls::Error> {
+    let bad = |why: &str| rustls::Error::General(format!("peer identity: {why}"));
+    let key = der
+        .strip_prefix(&SPKI_PREFIX)
+        .ok_or(bad("not a cheesecloth key"))?;
+    if key.len() != PUBLIC_KEY_LEN {
+        return Err(bad("bad key length"));
+    }
+    PublicKey::from_bytes(key).map_err(|e| bad(&e.to_string()))
+}
+
+/// Checks the peer's handshake signature with the key it presented.
 fn verify_tls13(
-    provider: &CryptoProvider,
     message: &[u8],
     cert: &CertificateDer<'_>,
     dss: &DigitallySignedStruct,
 ) -> Result<HandshakeSignatureValid, rustls::Error> {
-    rustls::crypto::verify_tls13_signature_with_raw_key(
-        message,
-        &SubjectPublicKeyInfoDer::from(cert.as_ref()),
-        dss,
-        &provider.signature_verification_algorithms,
-    )
+    check_handshake(message, cert, dss.scheme, dss.signature())
+}
+
+fn check_handshake(
+    message: &[u8],
+    cert: &CertificateDer<'_>,
+    scheme: SignatureScheme,
+    sig: &[u8],
+) -> Result<HandshakeSignatureValid, rustls::Error> {
+    if scheme != SCHEME {
+        return Err(rustls::Error::PeerMisbehaved(
+            rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
+        ));
+    }
+    let key = presented_key(cert)?;
+    let bad = || rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature);
+    let sig = Signature::from_bytes(sig.to_vec()).map_err(|_| bad())?;
+    verify(&key.node_id(), &key, Domain::Tls, message, &sig).map_err(|_| bad())?;
+    Ok(HandshakeSignatureValid::assertion())
 }
 
 fn no_tls12() -> Result<HandshakeSignatureValid, rustls::Error> {
     Err(rustls::Error::General("TLS 1.2 is not allowed".into()))
 }
 
-fn certified_key(id: &Identity) -> Result<Arc<CertifiedKey>> {
-    let pkcs8 = PrivatePkcs8KeyDer::from([&ED25519_PKCS8_PREFIX[..], &id.secret()].concat());
-    let signer = rustls::crypto::aws_lc_rs::sign::any_eddsa_type(&pkcs8)?;
-    let spki = [&ED25519_SPKI_PREFIX[..], id.node_id().as_bytes()].concat();
-    Ok(Arc::new(CertifiedKey::new(
-        vec![CertificateDer::from(spki)],
-        signer,
-    )))
+/// Signs this node's side of a handshake with its identity key.
+#[derive(Clone)]
+struct NodeKey(Arc<Identity>);
+
+impl std::fmt::Debug for NodeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NodeKey({})", self.0.node_id().short())
+    }
+}
+
+impl SigningKey for NodeKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        offered
+            .contains(&SCHEME)
+            .then(|| Box::new(self.clone()) as Box<dyn Signer>)
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::Unknown(0x46)
+    }
+}
+
+impl Signer for NodeKey {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        Ok(self.0.sign(Domain::Tls, message).as_bytes().to_vec())
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        SCHEME
+    }
+}
+
+fn certified_key(id: &Arc<Identity>) -> Arc<CertifiedKey> {
+    Arc::new(CertifiedKey::new(
+        vec![CertificateDer::from(spki(id.public_key()))],
+        Arc::new(NodeKey(id.clone())),
+    ))
 }
 
 #[derive(Debug)]
 struct PinnedServer {
     expected: NodeId,
-    provider: Arc<CryptoProvider>,
 }
 
 impl ServerCertVerifier for PinnedServer {
@@ -108,7 +166,7 @@ impl ServerCertVerifier for PinnedServer {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if presented_key(end_entity)? != self.expected {
+        if presented_key(end_entity)?.node_id() != self.expected {
             return Err(rustls::Error::General(
                 "server presented an unexpected key".into(),
             ));
@@ -131,11 +189,11 @@ impl ServerCertVerifier for PinnedServer {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13(&self.provider, message, cert, dss)
+        verify_tls13(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ED25519]
+        vec![SCHEME]
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -144,11 +202,9 @@ impl ServerCertVerifier for PinnedServer {
 }
 
 #[derive(Debug)]
-struct AnyEd25519Client {
-    provider: Arc<CryptoProvider>,
-}
+struct AnyNodeClient;
 
-impl ClientCertVerifier for AnyEd25519Client {
+impl ClientCertVerifier for AnyNodeClient {
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
         &[]
     }
@@ -178,11 +234,11 @@ impl ClientCertVerifier for AnyEd25519Client {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13(&self.provider, message, cert, dss)
+        verify_tls13(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ED25519]
+        vec![SCHEME]
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -191,15 +247,15 @@ impl ClientCertVerifier for AnyEd25519Client {
 }
 
 /// The TLS side of [`server_config`], with the crypto of `provider`.
-fn tls_server_config(me: &Identity, provider: Arc<CryptoProvider>) -> Result<rustls::ServerConfig> {
-    let verifier = Arc::new(AnyEd25519Client {
-        provider: provider.clone(),
-    });
+fn tls_server_config(
+    me: &Arc<Identity>,
+    provider: Arc<CryptoProvider>,
+) -> Result<rustls::ServerConfig> {
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_client_cert_verifier(verifier)
+        .with_client_cert_verifier(Arc::new(AnyNodeClient))
         .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
-            certified_key(me)?,
+            certified_key(me),
         )));
     tls.alpn_protocols = vec![ALPN.to_vec()];
     Ok(tls)
@@ -207,26 +263,22 @@ fn tls_server_config(me: &Identity, provider: Arc<CryptoProvider>) -> Result<rus
 
 /// The TLS side of [`client_config`], with the crypto of `provider`.
 fn tls_client_config(
-    me: &Identity,
+    me: &Arc<Identity>,
     expected: NodeId,
     provider: Arc<CryptoProvider>,
 ) -> Result<rustls::ClientConfig> {
-    let verifier = Arc::new(PinnedServer {
-        expected,
-        provider: provider.clone(),
-    });
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
-        .with_custom_certificate_verifier(verifier)
+        .with_custom_certificate_verifier(Arc::new(PinnedServer { expected }))
         .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
-            certified_key(me)?,
+            certified_key(me),
         )));
     tls.alpn_protocols = vec![ALPN.to_vec()];
     Ok(tls)
 }
 
-pub fn server_config(me: &Identity, transport: Arc<TransportConfig>) -> Result<ServerConfig> {
+pub fn server_config(me: &Arc<Identity>, transport: Arc<TransportConfig>) -> Result<ServerConfig> {
     let tls = tls_server_config(me, provider())?;
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(transport);
@@ -234,7 +286,7 @@ pub fn server_config(me: &Identity, transport: Arc<TransportConfig>) -> Result<S
 }
 
 pub fn client_config(
-    me: &Identity,
+    me: &Arc<Identity>,
     expected: NodeId,
     transport: Arc<TransportConfig>,
 ) -> Result<ClientConfig> {
@@ -244,8 +296,14 @@ pub fn client_config(
     Ok(config)
 }
 
-/// The authenticated key of the remote side of a connection.
+/// The node ID of the remote side of a connection: the hash of the key it
+/// proved it holds.
 pub fn peer_id(conn: &Connection) -> Result<NodeId> {
+    Ok(peer_key(conn)?.node_id())
+}
+
+/// The key the remote side of a connection proved it holds.
+pub fn peer_key(conn: &Connection) -> Result<PublicKey> {
     let identity = conn.peer_identity().context("no peer identity")?;
     let certs = identity
         .downcast::<Vec<CertificateDer<'static>>>()
