@@ -14,7 +14,7 @@
 //! `Answer::Missing`, and the sender sends the request again with the state
 //! itself. The states in the answer are steps from the same reference.
 
-use std::{borrow::Cow, collections::VecDeque};
+use std::{borrow::Cow, collections::VecDeque, convert::Infallible};
 
 use anyhow::{Context, Result, ensure};
 use cheesecloth_core::{
@@ -175,52 +175,18 @@ impl Encoder<'_> {
     /// An acceptor's answer on the wire. Its signatures hold the hashes of
     /// its states.
     pub fn paxos_answer(&self, a: PaxosAnswer) -> PaxosAnswer<WireState> {
-        let reply = match a.reply {
-            Reply::Promise {
-                config,
-                ballot,
-                accepted,
-            } => {
-                let accepted = accepted.map(|(b, value)| {
-                    let value = value.map(|v| {
-                        let share = a.share.as_ref().map(|s| s.header.state);
-                        self.agreed(&v, &share.unwrap_or_else(|| v.value.hash()))
-                    });
-                    (b, value)
-                });
-                Reply::Promise {
-                    config,
-                    ballot,
-                    accepted,
-                }
-            }
-            Reply::Stale { learned } => {
+        let Ok(reply): Result<_, Infallible> = map_reply(
+            a.reply,
+            |v| {
+                let share = a.share.as_ref().map(|s| s.header.state);
+                Ok(self.agreed(&v, &share.unwrap_or_else(|| v.value.hash())))
+            },
+            |learned| {
                 let proof = a.stale_proof.as_ref().map(|(c, _)| c.header.state);
                 let hash = proof.unwrap_or_else(|| learned.state().hash());
-                Reply::Stale {
-                    learned: self.chosen(&learned, &hash),
-                }
-            }
-            Reply::Accepted { config, ballot } => Reply::Accepted { config, ballot },
-            Reply::Rejected {
-                config,
-                ballot,
-                promised,
-            } => Reply::Rejected {
-                config,
-                ballot,
-                promised,
+                Ok(self.chosen(&learned, &hash))
             },
-            Reply::TooHigh {
-                config,
-                ballot,
-                limit,
-            } => Reply::TooHigh {
-                config,
-                ballot,
-                limit,
-            },
-        };
+        );
         PaxosAnswer {
             promise: a.promise,
             reply,
@@ -297,45 +263,7 @@ impl Decoder<'_> {
     }
 
     pub fn paxos_answer(&self, a: PaxosAnswer<WireState>) -> Result<PaxosAnswer> {
-        let reply = match a.reply {
-            Reply::Promise {
-                config,
-                ballot,
-                accepted,
-            } => {
-                let accepted = match accepted {
-                    Some((b, value)) => Some((b, value.map(|v| self.agreed(v)).transpose()?)),
-                    None => None,
-                };
-                Reply::Promise {
-                    config,
-                    ballot,
-                    accepted,
-                }
-            }
-            Reply::Stale { learned } => Reply::Stale {
-                learned: self.chosen(learned)?,
-            },
-            Reply::Accepted { config, ballot } => Reply::Accepted { config, ballot },
-            Reply::Rejected {
-                config,
-                ballot,
-                promised,
-            } => Reply::Rejected {
-                config,
-                ballot,
-                promised,
-            },
-            Reply::TooHigh {
-                config,
-                ballot,
-                limit,
-            } => Reply::TooHigh {
-                config,
-                ballot,
-                limit,
-            },
-        };
+        let reply = map_reply(a.reply, |v| self.agreed(v), |c| self.chosen(c))?;
         Ok(PaxosAnswer {
             promise: a.promise,
             reply,
@@ -343,6 +271,55 @@ impl Decoder<'_> {
             stale_proof: a.stale_proof,
         })
     }
+}
+
+/// `reply` with each value in it mapped: `agreed` maps the value a promise
+/// reports, and `chosen` maps the value of a stale answer. The other
+/// answers carry no value and stay the same.
+fn map_reply<N, V, W, E>(
+    reply: Reply<N, V>,
+    agreed: impl FnOnce(pnyx::Agreed<N, V>) -> Result<pnyx::Agreed<N, W>, E>,
+    chosen: impl FnOnce(pnyx::Chosen<N, V>) -> Result<pnyx::Chosen<N, W>, E>,
+) -> Result<Reply<N, W>, E> {
+    Ok(match reply {
+        Reply::Promise {
+            config,
+            ballot,
+            accepted,
+        } => {
+            let accepted = match accepted {
+                Some((b, value)) => Some((b, value.map(agreed).transpose()?)),
+                None => None,
+            };
+            Reply::Promise {
+                config,
+                ballot,
+                accepted,
+            }
+        }
+        Reply::Stale { learned } => Reply::Stale {
+            learned: chosen(learned)?,
+        },
+        Reply::Accepted { config, ballot } => Reply::Accepted { config, ballot },
+        Reply::Rejected {
+            config,
+            ballot,
+            promised,
+        } => Reply::Rejected {
+            config,
+            ballot,
+            promised,
+        },
+        Reply::TooHigh {
+            config,
+            ballot,
+            limit,
+        } => Reply::TooHigh {
+            config,
+            ballot,
+            limit,
+        },
+    })
 }
 
 /// The reference state of a `Relative` message, as its receiver holds it.
