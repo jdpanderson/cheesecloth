@@ -14,7 +14,7 @@ use std::{fmt, io, path::Path};
 
 use aws_lc_rs::{
     digest::{self, SHA512},
-    encoding::AsDer,
+    encoding::AsBigEndian,
     rand::SystemRandom,
     signature::{
         ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65,
@@ -42,9 +42,24 @@ pub const MAX_SIGNATURE_LEN: usize = MLDSA_SIGNATURE_LEN + 104;
 /// The length of the ML-DSA-65 seed that a private key starts with.
 const MLDSA_SEED_LEN: usize = 32;
 
+/// RFC 10073's form of a P-384 private key is an RFC 5915 `ECPrivateKey`
+/// with the curve's OID and without the public key. These are its DER bytes
+/// before and after the 48-byte private value.
+const P384_SECRET_HEAD: [u8; 7] = [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30];
+const P384_SECRET_TAIL: [u8; 9] = [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+
 /// RFC 10073's prefix, and its label for `MLDSA65-ECDSA-P384-SHA512`.
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 const LABEL: &[u8] = b"COMPSIG-MLDSA65-ECDSA-P384-SHA512";
+
+/// What both parts of a signature sign (RFC 10073's M'): the prefix, the
+/// label, the context with its length, and a SHA-512 hash of `bytes`. The
+/// context is a domain's tag, or a test vector's context in tests.
+fn message(ctx: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(ctx.len()).expect("a context is at most 255 bytes");
+    let hash = digest::digest(&SHA512, bytes);
+    [PREFIX, LABEL, &[len], ctx, hash.as_ref()].concat()
+}
 
 /// What a signature is for. The domain is part of the signed message, so a
 /// signature made for one purpose can never be replayed as another.
@@ -79,14 +94,6 @@ impl Domain {
             Domain::Accept => b"cheesecloth/3 accept",
             Domain::Tls => b"cheesecloth/3 tls",
         }
-    }
-
-    /// What both parts of a signature sign (RFC 10073's M'): the prefix, the
-    /// label, the domain with its length, and a SHA-512 hash of `bytes`.
-    fn message(self, bytes: &[u8]) -> Vec<u8> {
-        let tag = self.tag();
-        let hash = digest::digest(&SHA512, bytes);
-        [PREFIX, LABEL, &[tag.len() as u8], tag, hash.as_ref()].concat()
     }
 }
 
@@ -232,9 +239,9 @@ impl Identity {
         Self::from_secret(&Self::generate_secret()).expect("a new key is valid")
     }
 
-    /// A new private key, as `from_secret` reads it: the ML-DSA-65 seed,
-    /// then the P-384 key (RFC 5915 DER). RFC 10073 stores a composite
-    /// private key the same way.
+    /// A new private key in RFC 10073's form, which `from_secret` reads:
+    /// the ML-DSA-65 seed, then the P-384 key (RFC 5915 DER, without the
+    /// public key).
     pub fn generate_secret() -> Vec<u8> {
         let mut seed = [0u8; MLDSA_SEED_LEN];
         rand::rngs::SysRng
@@ -242,8 +249,17 @@ impl Identity {
             .expect("operating system randomness unavailable");
         let ecdsa = EcdsaKeyPair::generate(&ECDSA_P384_SHA384_ASN1_SIGNING)
             .expect("operating system randomness unavailable");
-        let der = ecdsa.private_key().as_der().expect("a P-384 key encodes");
-        [&seed[..], der.as_ref()].concat()
+        let private = ecdsa
+            .private_key()
+            .as_be_bytes()
+            .expect("a P-384 key encodes");
+        [
+            &seed[..],
+            &P384_SECRET_HEAD,
+            private.as_ref(),
+            &P384_SECRET_TAIL,
+        ]
+        .concat()
     }
 
     pub fn from_secret(secret: &[u8]) -> Result<Self, Error> {
@@ -292,7 +308,11 @@ impl Identity {
     }
 
     pub fn sign(&self, domain: Domain, bytes: &[u8]) -> Signature {
-        let message = domain.message(bytes);
+        self.sign_with_context(domain.tag(), bytes)
+    }
+
+    fn sign_with_context(&self, ctx: &[u8], bytes: &[u8]) -> Signature {
+        let message = message(ctx, bytes);
         let mut sig = vec![0; MLDSA_SIGNATURE_LEN];
         let len = self
             .mldsa
@@ -333,7 +353,18 @@ pub fn verify(
     if key.node_id() != *signer {
         return Err(Error::BadSignature);
     }
-    let message = domain.message(bytes);
+    verify_with_context(key, domain.tag(), bytes, sig)
+}
+
+/// Checks that both parts of `sig` are valid signatures of `bytes` with
+/// `key`, in the context `ctx`.
+fn verify_with_context(
+    key: &PublicKey,
+    ctx: &[u8],
+    bytes: &[u8],
+    sig: &Signature,
+) -> Result<(), Error> {
+    let message = message(ctx, bytes);
     let (mldsa_key, ecdsa_key) = key.0.split_at(MLDSA_PUBLIC_LEN);
     let (mldsa_sig, ecdsa_sig) = sig
         .0

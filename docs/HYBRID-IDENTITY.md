@@ -33,7 +33,8 @@ Not covered:
 
 - **Scheme.** Composite ML-DSA-65 + ECDSA P-384, built as RFC 10073 builds
   `MLDSA65-ECDSA-P384-SHA512`. Our domain label is the RFC's context. Both
-  parts come from aws-lc-rs.
+  parts come from aws-lc-rs. Private keys are stored in the RFC's form. A
+  test checks keys and signatures against the RFC's test vector.
 - **Sizes.** A public key is 2,049 bytes. A signature is about 3.4 KB, against
   64 bytes for Ed25519.
 - **Speed.** Measured on a Ryzen 7 5700X: signing takes 153 µs and checking

@@ -1,0 +1,13 @@
+rfc10073.json holds the test case for id-MLDSA65-ECDSA-P384-SHA512, with the
+message and the context, from Appendix E of RFC 10073
+(https://www.rfc-editor.org/rfc/rfc10073). Only the line wrapping was
+removed, and the other test cases were left out.
+
+Copyright (c) 2026 IETF Trust and the persons identified as the document
+authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, is permitted pursuant to, and subject to the license terms
+contained in, the Revised BSD License set forth in Section 4.c of the IETF
+Trust's Legal Provisions Relating to IETF Documents
+(https://trustee.ietf.org/license-info).
