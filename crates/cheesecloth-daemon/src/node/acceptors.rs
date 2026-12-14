@@ -2,23 +2,25 @@
 //! configuration. Reachability never changes voting authority by itself.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use cheesecloth_core::{
     NodeId,
     state::{ClusterState, Command, MAX_ACCEPTORS, MIN_PROTECTED_ACCEPTORS, Outcome, Permission},
 };
+use futures_util::StreamExt;
 use pnyx::Change;
-use tracing::info;
+use tracing::{debug, info};
 
 use super::{
     Node,
     consensus::{Refused, short},
 };
+use crate::proto::{Service, svc};
 
 /// Only members with this permission are acceptors.
 const VOTE: Permission = Permission::Vote;
@@ -26,6 +28,17 @@ const VOTE: Permission = Permission::Vote;
 const ABSENT_AFTER: Duration = Duration::from_secs(600);
 /// How often the acceptor set is checked. Checking sends nothing.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often a voter makes sure it has seen each member with `vote` alive
+/// itself (see `Node::confirmed`).
+const PING_EVERY: Duration = Duration::from_secs(60);
+/// How long a member's answer counts: long enough for one lost ping.
+const CONFIRMED_FOR: Duration = Duration::from_secs(150);
+/// How long one relay gets to bring back a ping's answer.
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// Pings in flight at once, well within a connection's streams.
+const PINGS_AT_ONCE: usize = 8;
+/// How often a voter looks for members whose answers are too old.
+const PING_CHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// The members of `value` that may hold the acceptor role in its successor,
 /// and the member that gave up the role in `value`'s step, if any. `value`'s
@@ -111,7 +124,7 @@ pub fn check_set(
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Candidate {
     pub relay: bool,
-    /// Known to be alive now (see `SoftTable::live`).
+    /// Seen alive now (see `Node::present`).
     pub present: bool,
     /// Not seen for `ABSENT_AFTER`.
     pub absent: bool,
@@ -266,14 +279,105 @@ impl Node {
         Ok(())
     }
 
-    /// The nodes known to be alive now (see `SoftTable::live`).
+    /// The nodes that soft state shows reachable (see `SoftTable::live`).
+    /// Any member's soft state counts, so this is a hint: voters pick and
+    /// check the voters with `present`.
     pub fn live(&self) -> BTreeSet<NodeId> {
         let direct: Vec<NodeId> = self.net.connections().iter().map(|c| c.node).collect();
         self.soft.lock().live(self.me, direct)
     }
 
-    /// What `choose` needs to know about `node`, given the live nodes.
-    pub(super) fn candidate(&self, node: &NodeId, live: &BTreeSet<NodeId>) -> Candidate {
+    /// The members this node has seen alive itself, recently enough to pick
+    /// or check the voters with: itself, the members it has a connection
+    /// to, and those that answered a request it sent through a relay within
+    /// `CONFIRMED_FOR` (see `Net::confirmed`). Soft state doesn't count: a
+    /// member can keep listing a node that has stopped (see
+    /// `SoftTable::live`).
+    pub fn confirmed(&self) -> BTreeSet<NodeId> {
+        let mut confirmed = self.net.confirmed(CONFIRMED_FOR);
+        confirmed.insert(self.me);
+        confirmed
+    }
+
+    /// The members this node counts as present when it picks or checks the
+    /// voters. A voter counts only those it has confirmed itself, and pings
+    /// the others with `vote` to keep them confirmed (see `ping_loop`). A
+    /// member that isn't a voter doesn't ping, so it goes by `live`. The
+    /// voters check what it proposes with what they have confirmed.
+    pub fn present(&self) -> BTreeSet<NodeId> {
+        if self.agreed().value.acceptors().contains(&self.me) {
+            self.confirmed()
+        } else {
+            self.live()
+        }
+    }
+
+    /// While this node is a voter, pings each member with `vote` that it
+    /// hasn't seen alive within `PING_EVERY`. So it has seen each one that
+    /// is alive within `CONFIRMED_FOR`, even with one ping lost. A member
+    /// that doesn't answer is tried again after `PING_EVERY`. A new agreed
+    /// state wakes the loop, so a node that becomes a voter, or a member
+    /// that joins, is pinged at once.
+    pub(super) async fn ping_loop(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(PING_CHECK_EVERY);
+        let mut learned = self.state.subscribe();
+        let mut tried: HashMap<NodeId, Instant> = HashMap::new();
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                changed = learned.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
+            tried.retain(|_, at| at.elapsed() < PING_EVERY);
+            let agreed = self.agreed();
+            if !agreed.value.acceptors().contains(&self.me) {
+                continue;
+            }
+            let seen = self.net.confirmed(PING_EVERY);
+            let due: Vec<NodeId> = agreed
+                .state()
+                .with(VOTE)
+                .filter(|id| **id != self.me && !seen.contains(id) && !tried.contains_key(id))
+                .copied()
+                .collect();
+            let now = Instant::now();
+            tried.extend(due.iter().map(|id| (*id, now)));
+            let node = &self;
+            futures_util::stream::iter(due)
+                .for_each_concurrent(PINGS_AT_ONCE, |id| async move {
+                    if let Err(e) = node.ping(id).await {
+                        debug!("ping: {e:#}");
+                    }
+                })
+                .await;
+        }
+    }
+
+    /// Asks `to` to show it is alive, through each relay in turn until one
+    /// brings back its signed answer. A ping changes nothing, so unlike
+    /// other requests it can be sent again after an answer is lost.
+    async fn ping(&self, to: NodeId) -> Result<()> {
+        let body = postcard::to_stdvec(&()).context("encoding the ping")?;
+        let mut errors = Vec::new();
+        for via in self.forwarders(&to) {
+            let forward = self
+                .net
+                .forward_via(via, to, svc::Ping::ID, body.clone(), false);
+            match tokio::time::timeout(PING_TIMEOUT, forward).await {
+                Ok(Ok(Some(_))) => return Ok(()),
+                Ok(Ok(None)) => errors.push(format!("via {}: no answer", via.short())),
+                Ok(Err(e)) => errors.push(format!("via {}: {e:#}", via.short())),
+                Err(_) => errors.push(format!("via {}: timed out", via.short())),
+            }
+        }
+        anyhow::bail!("{} didn't answer: {}", to.short(), errors.join("; "))
+    }
+
+    /// What `choose` needs to know about `node`, given the present nodes.
+    pub(super) fn candidate(&self, node: &NodeId, present: &BTreeSet<NodeId>) -> Candidate {
         let absent = self
             .absent
             .lock()
@@ -281,7 +385,7 @@ impl Node {
             .is_some_and(|t| t.elapsed() >= ABSENT_AFTER);
         Candidate {
             relay: self.is_relay(node),
-            present: live.contains(node),
+            present: present.contains(node),
             absent,
         }
     }
@@ -297,10 +401,10 @@ impl Node {
     pub(super) async fn check_acceptors(&self) -> Result<()> {
         let agreed = self.agreed();
         let current = agreed.value.acceptors().clone();
-        let live = self.live();
+        let present = self.present();
         for a in agreed.state().members.keys() {
             let mut absent = self.absent.lock();
-            if live.contains(a) {
+            if present.contains(a) {
                 absent.remove(a);
             } else {
                 absent.entry(*a).or_insert_with(Instant::now);
@@ -314,26 +418,26 @@ impl Node {
         }
         // The present acceptor with the lowest node ID acts. Two acting at
         // once is still safe: one of them finds the change made.
-        if current.iter().find(|a| live.contains(a)) != Some(&self.me) {
+        if current.iter().find(|a| present.contains(a)) != Some(&self.me) {
             return Ok(());
         }
-        let plan = self.plan(&agreed.value, agreed.state(), agreed.state(), &live)?;
+        let plan = self.plan(&agreed.value, agreed.state(), agreed.state(), &present)?;
         if !plan.changes(&agreed.value) {
             return Ok(());
         }
-        if !present_quorum(agreed.value.active_config(), &live) {
+        if !present_quorum(agreed.value.active_config(), &present) {
             anyhow::bail!("current quorum unavailable; configuration changes paused");
         }
-        plan.check_present(&live)?;
+        plan.check_present(&present)?;
         self.propose_change(|agreed| {
-            let plan = match self.plan(agreed, &agreed.value, &agreed.value, &live) {
+            let plan = match self.plan(agreed, &agreed.value, &agreed.value, &present) {
                 Ok(plan) => plan,
                 Err(refused) => return (Change::Keep, Err(refused)),
             };
             if !plan.changes(agreed) {
                 return (Change::Keep, Ok(()));
             }
-            if let Err(refused) = plan.check_present(&live) {
+            if let Err(refused) = plan.check_present(&present) {
                 return (Change::Keep, Err(refused));
             }
             info!(acceptors = ?short(&plan.desired), "changing the acceptors");

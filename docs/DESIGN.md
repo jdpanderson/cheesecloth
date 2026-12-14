@@ -93,7 +93,8 @@ with its kind, the cluster ID and the sender's clock.
 | `probe` | reachability checks |
 
 A request is retried on another route only if it can't have arrived. If the
-reply is lost after it arrived, the result is reported as unknown.
+reply is lost after it arrived, the result is reported as unknown. A ping
+changes nothing, so it is tried through each relay in turn.
 
 A message with agreed states names a state that the receiver should hold. It
 sends each state as the steps that make it from there, which are much
@@ -141,9 +142,20 @@ prefers reachable ones, and adds only reachable members, relays first. The
 reachable voter with the lowest ID checks the selection every ten seconds. A
 voter that is gone for ten minutes may be replaced, within the buffer and
 strict rules. Each voter checks the new group with what it sees itself, so
-they may disagree for a while. A change that removes a voter from the
-network also names the new voters. A voter that gives up its role is left
-out only in the change that the state machine accepts its command in.
+they may disagree for a while.
+
+A voter counts a member as reachable only if it has seen it alive itself:
+it has a connection to the member, or the member answered a ping through a
+relay within 150 seconds. The answer is signed by the member and names the
+ping, so a relay can't make one up. Every minute, a voter pings each member
+with `vote` it has no connection to. Voters that are relays need no pings,
+since every member connects to them. A member that isn't a voter goes by
+soft state (see [Discovery](#discovery-and-resource-bounds)), and the voters
+check what it proposes.
+
+A change that removes a voter from the network also names the new voters. A
+voter that gives up its role is left out only in the change that the state
+machine accepts its command in.
 
 A node accepts a new state only with its certificate and the chain of
 configurations from the state it trusts. It saves both before it reports
@@ -265,7 +277,9 @@ After a timeout, the first one may or may not have happened.
 Nodes send soft state only when it changes. It spreads through existing
 connections. Each node lists the members it is connected to. A member is
 reachable if a chain of connections leads to it from this node, and both
-ends of each connection list it.
+ends of each connection list it. A relay can keep listing a member that has
+stopped, since that member's last list still names the relay. So voters
+don't pick voters with soft state (see [Consensus](#consensus)).
 
 | Resource | Limit |
 | --- | --- |

@@ -73,6 +73,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it in its soft state. Voters that had stopped were then never replaced,
   and members that were offline could be picked as voters. A connection
   now counts only if both ends list it.
+- A relay could still make a member that had stopped look reachable, since
+  the member's last soft state lists the relay. Voters now pick and check
+  the voters only with members they have seen alive themselves: through a
+  connection, or a signed answer to a ping through a relay. Each minute, a
+  voter pings the members with `vote` it has no connection to.
 - A member making a change could take a present voter out of the voters by
   sending that voter's old `GiveUpAcceptor` command again. The state
   machine refused the command as a replay, but voters still left the voter

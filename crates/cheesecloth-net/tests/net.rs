@@ -1,7 +1,7 @@
 //! Control-plane tests over real QUIC on localhost.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
@@ -297,6 +297,31 @@ async fn forwarding_through_a_relay() {
         .await
         .unwrap();
     assert!(r.is_none());
+}
+
+/// A member counts as seen alive (see `Net::confirmed`) while this node
+/// has a connection to it, and for a while after it answers a request sent
+/// through a relay. A refusal that the relay passes on isn't signed by the
+/// member, so it doesn't count.
+#[tokio::test]
+async fn a_signed_answer_through_a_relay_shows_the_member_is_alive() {
+    let (_dir, relay, n1, n2) = relayed().await;
+    assert_eq!(n1.net.confirmed(T), BTreeSet::from([relay.id]));
+    // The relay takes in the connections a moment later.
+    settles_at(|| relay.net.confirmed(T).len(), 2).await;
+    assert_eq!(relay.net.confirmed(T), BTreeSet::from([n1.id, n2.id]));
+
+    let refused = n1.net.request(n2.id, 99, Vec::new(), T).await;
+    assert!(refused.unwrap_err().to_string().contains("refused"));
+    assert_eq!(n1.net.confirmed(T), BTreeSet::from([relay.id]));
+
+    n1.net.request(n2.id, 5, b"hi".to_vec(), T).await.unwrap();
+    assert!(!n1.net.is_connected(&n2.id));
+    assert_eq!(n1.net.confirmed(T), BTreeSet::from([relay.id, n2.id]));
+    // The answer shows only that n2 was alive after the request was sent.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let within = Duration::from_millis(100);
+    assert_eq!(n1.net.confirmed(within), BTreeSet::from([relay.id]));
 }
 
 #[tokio::test]

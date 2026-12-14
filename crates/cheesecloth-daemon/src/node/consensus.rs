@@ -179,12 +179,12 @@ impl Node {
         if current.contains(&self.me) && !next.is_member(&self.me) {
             return Err(Refused::Acceptor);
         }
-        let live = self.live();
-        let plan = self.plan(agreed, &next, &next, &live)?;
+        let present = self.present();
+        let plan = self.plan(agreed, &next, &next, &present)?;
         if plan.desired.iter().any(|a| !next.is_member(a)) {
-            return Err(self.no_replacement(&next, &live));
+            return Err(self.no_replacement(&next, &present));
         }
-        plan.check_present(&live)?;
+        plan.check_present(&present)?;
         info!(acceptors = ?short(&plan.desired), "replacing acceptors that are no longer members");
         Ok(Change::Close(next, plan.config))
     }
@@ -284,15 +284,15 @@ impl Node {
         }
         // The verifiers leave this node out the same way (see `eligible`).
         let (after, _) = super::acceptors::eligible(&agreed.value, &next);
-        let live = self.live();
-        let plan = match self.plan(agreed, &after, &next, &live) {
+        let present = self.present();
+        let plan = match self.plan(agreed, &after, &next, &present) {
             Ok(plan) => plan,
             Err(refused) => return (Change::Keep, Err(refused)),
         };
         if plan.desired.contains(&self.me) {
-            return (Change::Keep, Err(self.no_replacement(&after, &live)));
+            return (Change::Keep, Err(self.no_replacement(&after, &present)));
         }
-        if let Err(refused) = plan.check_present(&live) {
+        if let Err(refused) = plan.check_present(&present) {
             return (Change::Keep, Err(refused));
         }
         info!(acceptors = ?short(&plan.desired), "giving up the acceptor role");
