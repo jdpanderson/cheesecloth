@@ -476,16 +476,27 @@ impl Node {
             | pnyx::Request::Accept { config, ballot, .. } => (*config, ballot),
         };
         super::round::check_ballot_owner(from, ballot, "request")?;
+        // Investigation: where an acceptor's step spends its time.
+        let started = Instant::now();
+        let phase = if matches!(req, pnyx::Request::Prepare { .. }) {
+            "prepare"
+        } else {
+            "accept"
+        };
         let mut acceptor = self.acceptor.clone().lock_owned().await;
+        let locked = started.elapsed();
         if let Some(learned) = acceptor.acceptor().learned() {
             check_config(self.me, &learned.value, config)?;
         }
         let (identity, cluster_id) = (self.identity.clone(), self.cluster_id);
         // Checking and signing hash the state, checking applies it, and
         // saving syncs the disk: not on a worker thread.
-        let (reply, share, stale_cert, promise) = self
+        let (reply, share, stale_cert, promise, [queued, check, handle, sign]) = self
             .lifetime
             .blocking(move || {
+                let queued = started.elapsed();
+                let t = Instant::now();
+                let mut check = Duration::ZERO;
                 let reply = if let pnyx::Request::Accept { value, ballot, .. } = &req {
                     let proof = proof.context("accept requires a verification certificate")?;
                     let learned = acceptor.acceptor().learned().context("no trusted state")?;
@@ -495,10 +506,13 @@ impl Node {
                     if proof.ballot != *ballot || proof.header != Header::of(cluster_id, value) {
                         bail!("accept proof mismatch");
                     }
+                    check = t.elapsed();
                     acceptor.handle_proven(req, proof)
                 } else {
                     acceptor.handle(req)
                 }?;
+                let handle = t.elapsed() - check;
+                let t = Instant::now();
                 let a = acceptor.acceptor();
                 let accepted = match &reply {
                     Reply::Accepted { config, ballot } => Some((*config, ballot)),
@@ -544,9 +558,28 @@ impl Node {
                 } else {
                     None
                 };
-                anyhow::Ok((reply, share, stale_cert, promise))
+                let sign = t.elapsed();
+                anyhow::Ok((
+                    reply,
+                    share,
+                    stale_cert,
+                    promise,
+                    [queued, check, handle, sign],
+                ))
             })
             .await??;
+        // `handle` is pnyx's step, with the save and its disk sync.
+        debug!(
+            from = %from.short(),
+            phase,
+            lock = ?locked,
+            queue = ?queued.saturating_sub(locked),
+            check = ?check,
+            handle = ?handle,
+            sign = ?sign,
+            total = ?started.elapsed(),
+            "acceptor step"
+        );
         let stale_proof = stale_cert.map(|cert| (cert, self.transitions.lock().since(config)));
         Ok(PaxosAnswer {
             reply,

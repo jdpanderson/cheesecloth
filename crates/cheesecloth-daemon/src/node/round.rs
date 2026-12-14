@@ -115,6 +115,8 @@ impl Node {
 
     pub(super) async fn verify_round(&self, from: NodeId, v: Verification) -> Result<Certificate> {
         check_ballot_owner(from, &v.ballot, "verification")?;
+        // Investigation: where an endorsement spends its time.
+        let started = std::time::Instant::now();
         if let Some(base) = &v.base {
             // Checked here even if `learn` then ignores it as already known.
             let held = self.learned();
@@ -136,7 +138,9 @@ impl Node {
             )
             .await?;
         }
+        let base_learned = started.elapsed();
         let mut a = self.acceptor.clone().lock_owned().await;
+        let locked = started.elapsed();
         let learned = a
             .acceptor()
             .learned()
@@ -211,12 +215,32 @@ impl Node {
             }
         }
         let identity = self.identity.clone();
-        self.lifetime
+        let checked = started.elapsed();
+        let (cert, [queued, endorse, sign]) = self
+            .lifetime
             .blocking(move || {
+                let queued = started.elapsed();
+                let t = std::time::Instant::now();
                 a.endorse(v.ballot.clone(), v.value)?;
-                Ok(Certificate::sign_verified(&identity, header, v.ballot))
+                let endorse = t.elapsed();
+                let t = std::time::Instant::now();
+                let cert = Certificate::sign_verified(&identity, header, v.ballot);
+                anyhow::Ok((cert, [queued, endorse, t.elapsed()]))
             })
-            .await?
+            .await??;
+        // `endorse` is pnyx's step, with the save and its disk sync.
+        debug!(
+            from = %from.short(),
+            base = ?base_learned,
+            lock = ?locked - base_learned,
+            check = ?checked - locked,
+            queue = ?queued.saturating_sub(checked),
+            endorse = ?endorse,
+            sign = ?sign,
+            total = ?started.elapsed(),
+            "endorsement step"
+        );
+        Ok(cert)
     }
 }
 
