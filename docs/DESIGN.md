@@ -141,7 +141,8 @@ prefers reachable ones, and adds only reachable members, relays first. The
 reachable voter with the lowest ID checks the selection every ten seconds. A
 voter that is gone for ten minutes may be replaced, within the buffer and
 strict rules. Each voter checks the new group with what it sees itself, so
-they may disagree for a while.
+they may disagree for a while. A voter that gives up its role is left out
+only in the change that the state machine accepts its command in.
 
 A node accepts a new state only with its certificate and the chain of
 configurations from the state it trusts. It saves both before it reports
