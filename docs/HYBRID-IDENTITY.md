@@ -9,11 +9,11 @@ the larger keys.
 - In December 2026, the NSA and the major browsers began moving away from
   256-bit elliptic curves. Some cryptographers think these curves are weaker
   than believed. Quantum computers would break them later.
-- A node's identity is an Ed25519 key, which uses a 256-bit curve. Every
+- A node's identity was an Ed25519 key, which uses a 256-bit curve. Every
   signed command, vote, member record and soft-state entry depends on it.
 - Identity keys never change. A stolen key gives that node's permissions for
   as long as the network exists.
-- QUIC key exchange is already hybrid (X25519MLKEM768). This change covers
+- QUIC key exchange was already hybrid (X25519MLKEM768). This change covers
   signatures.
 
 ## Goals
@@ -46,8 +46,8 @@ Not covered:
 
 ## Keys and node IDs
 
-- A node ID becomes a 32-byte BLAKE3 hash of the public key. IPv6 addresses
-  and the ordering of node IDs work as before.
+- A node ID is a 32-byte BLAKE3 hash of the public key. IPv6 addresses and
+  the ordering of node IDs work as before.
 - Each member record holds the member's public key. To check a signature, a
   node looks up the signer's key in the agreed state.
 - A joiner's key is in its signed member info, inside its join command. The
@@ -92,16 +92,16 @@ Not covered:
 
 ## Scaling changes
 
-These land first, one change each. All are useful with Ed25519 too.
+These came first, one change each. All are useful with Ed25519 too.
 
 **A. Soft state: sequence number first.** A node drops an entry that isn't
 newer than the one it holds before it checks the signature. Members pass
 entries on to the other relays, so a relay can get the same entry from almost
-every member. Today it checks every copy.
+every member. Before, it checked every copy.
 
 **B. Check only changed member records.** A node checks the signatures of
-the member records that differ from the state it already holds. Today it
-checks every record of every state it takes in.
+the member records that differ from the state it already holds. Before, it
+checked every record of every state it took in.
 
 **C. Memory per connection.** A request of up to 64 KiB is read at once. A
 larger one first waits for one of two large-request slots on its connection,
@@ -115,7 +115,7 @@ it: the hash of the state before it, and the command. A message names a
 reference state by its hash, and sends each state as the steps from the
 reference state. It sends a state whole only if it doesn't know the steps.
 - The receiver makes each state again from the steps, with the same replay
-  that checks a step today.
+  that checks a step.
 - A request uses the sender's state as the reference, and so does its answer.
   A fetch names the state the fetching node holds. Each node keeps its last
   32 steps to answer it.
@@ -146,11 +146,9 @@ limit of the new identity.
 
 ## Compatibility
 
-- Node IDs change, so a network must be made again with the new release. The
-  ALPN becomes `cheesecloth/3`, and every domain label changes, so old and new
-  nodes don't talk.
-- Changes A to E keep node IDs. Change D changes the messages, so all nodes
-  of a network must upgrade together.
+- Node IDs changed, so a network must be made again with the new release.
+  The ALPN is now `cheesecloth/3`, and every domain label changed, so old and
+  new nodes don't talk.
 
 ## Open questions
 

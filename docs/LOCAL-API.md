@@ -307,7 +307,7 @@ have.
 ### `join`
 
 Join a cluster with a token from `invite`. The answer is either joined, or
-waiting for approvals; then `node_id` is this node's key, for the approvers
+waiting for approvals; then `node_id` is this node's ID, for the approvers
 to check.
 
 ```json request
@@ -346,8 +346,8 @@ cancelled on this node only: members may still need to reject the proposal.
 
 These change the cluster. `remove` takes a node ID, a unique prefix of one,
 or a name. `approve` and `reject` take a proposal ID from `pending`.
-`config_set` takes a setting from `config_get` (not `ipv4_range` or
-`ipv6_prefix`) and its value as a string.
+`config_set` takes a setting from `config_get` (not `ipv4_range`,
+`ipv6_prefix` or `max_members`) and its value as a string.
 
 ```json request
 {"cmd":"remove","node":"hypnos"}
@@ -430,8 +430,8 @@ The proposals that wait for approvals.
 ```
 
 `kind` is `join`, `remove` or `setting`. For a join, `node` is the joining
-node's key: approvers check it against the key the joining node shows. For
-a removal it is the member to remove. `name` is null if unknown.
+node's ID: approvers check it against the ID the joining node shows. For a
+removal it is the member to remove. `name` is null if unknown.
 `permissions` are, for a join, the new member's permissions; it is null for
 other kinds.
 

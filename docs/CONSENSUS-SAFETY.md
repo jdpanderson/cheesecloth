@@ -83,7 +83,8 @@ does not make relaxed mode safe. See
 Each approval or rejection signs a full 32-byte proposal token. Eight bytes
 are a sequence number. The other 24 are a BLAKE3 hash of the cluster, the
 state it was made from, the action, the proposer, the sequence, the time and
-the expiry. A join's action includes the signed identity and WireGuard key.
+the expiry. A join's action includes the joiner's signed record, with both
+its keys.
 So a signature for one proposal can't approve a different one.
 
 Every command except the first signs the cluster ID. The first command
@@ -150,4 +151,4 @@ Neither proves this code. Cheesecloth is not PBFT, and does not have PBFT's
 liveness.
 
 Wire and disk formats may change during development. The control protocol is
-`cheesecloth/3`. Older versions can't join.
+`cheesecloth/3`. Nodes of older releases can't connect.

@@ -32,8 +32,8 @@ valid only if both parts are (see [HYBRID-IDENTITY.md](HYBRID-IDENTITY.md)).
 Its node ID is a BLAKE3 hash of its public key. Its signed member record
 holds that key, and ties it to its WireGuard key, name and addresses. Keys
 are kept after leaving, and are never rotated. The agreed state keeps a
-removed member's key for `catch_up_days`, so the proofs it signed can still
-be checked.
+removed member's key for `catch_up_days` and a day, so the proofs it signed
+can still be checked.
 
 The cluster ID is a hash of the first signed command. Every later command
 signs it.
@@ -49,14 +49,12 @@ There is no full history of changes. Each member record says who admitted it.
 ## Control plane
 
 Each node has one UDP socket for QUIC. In the TLS handshake, each node proves
-it holds the key that its node ID is a hash of, and only members may use
-member services. Non-members may only redeem an
-invite or ask about their own join.
+it holds the key that its node ID is a hash of. Only members may use member
+services. Non-members may only redeem an invite or ask about their own join.
 
 QUIC uses TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768). It
 stays secure while either X25519 or ML-KEM-768 does, so traffic recorded now
-stays private if X25519 is broken later. Nodes of older releases have no
-ML-KEM, and connect with X25519 alone.
+stays private if X25519 is broken later.
 
 Every member connects to every relay. Other members connect directly only on
 the same LAN, or when there is no relay. Relayed messages are signed end to
@@ -105,8 +103,9 @@ sends it whole.
 ## Membership and approvals
 
 `init` makes a one-member cluster. The founder has no special power after
-that. An invite holds a secret, the cluster ID, and the keys and addresses of
-voters. A joiner trusts the voter it contacts, and the state it gets from it.
+that. An invite holds a secret, the cluster ID, and the node IDs and
+addresses of up to four members with `vote`. A joiner trusts the member it
+contacts, and the state it gets from it.
 
 An invite expires after 30 minutes. It is used up as soon as it is redeemed,
 even if the join then fails or waits for approval.
@@ -149,8 +148,9 @@ configurations from the state it trusts. It saves both before it reports
 progress.
 
 Voters hear of each commit. Other members fetch a new state when soft state
-shows one. Only voters publish a new soft-state entry when only their agreed
-version changed, so members fetch new states from voters. A source that fails is retried after 2 seconds, doubling up to 256.
+shows one. When only its agreed version changed, only a voter publishes a
+new soft-state entry, so members fetch new states from voters. A source that
+fails is retried after 2 seconds, doubling up to 256 seconds.
 
 While too few voters are reachable, changes fail at once with `no_quorum`.
 WireGuard keeps working with the last known members. There is no automatic
@@ -230,7 +230,8 @@ may never learn it; run `leave --force` on it.
 Cleanup is saved to disk before the interface and files are removed. If it
 fails, `status` shows `stopping` and the error, and normal work stops until
 `leave` finishes it, also after a restart. A normal shutdown uses the same
-cleanup, but keeps the cluster files.
+cleanup, but keeps the cluster files. If that fails, the daemon tries again
+at its next start, and doesn't start until it succeeds.
 
 | State file | Holds |
 | --- | --- |
