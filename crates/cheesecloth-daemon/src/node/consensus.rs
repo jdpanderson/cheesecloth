@@ -283,10 +283,7 @@ impl Node {
             return (Change::Keep, Err(Refused::Command(e)));
         }
         // The verifiers leave this node out the same way (see `eligible`).
-        let after = match super::acceptors::eligible(&next) {
-            Ok((after, _)) => after,
-            Err(e) => return (Change::Keep, Err(Refused::Security(e.to_string()))),
-        };
+        let (after, _) = super::acceptors::eligible(&agreed.value, &next);
         let live = self.live();
         let plan = match self.plan(agreed, &after, &next, &live) {
             Ok(plan) => plan,

@@ -1672,6 +1672,42 @@ async fn a_new_set_may_not_omit_present_voters() {
     assert!(check(&with(BTreeSet::from([n.me, p, q])), &[n.me, p]).is_ok());
 }
 
+/// A voter's `GiveUpAcceptor` lets the new set leave it out only in the
+/// step where the state machine accepts it. A replay of it is still a valid
+/// step, as a refused command, but it gives up nothing.
+#[tokio::test]
+async fn a_replayed_give_up_does_not_take_a_voter_out() {
+    let h = harness(RelayMode::Never, &[false, false]).await;
+    let (n, p, q) = (&h.node, h.peers[0].id(), h.peers[1].id());
+    let present: BTreeSet<NodeId> = [n.me, p, q].into();
+    let give_up = signed(&n.identity, Some(n.cluster_id), Command::GiveUpAcceptor);
+    // A change from `base` with `give_up` that leaves this node out of the
+    // new set.
+    let leaving_out = |base: &super::Agreed| {
+        let request = cheesecloth_core::state::Request::new(
+            cheesecloth_core::now_ms(),
+            &base.value,
+            give_up.clone(),
+        );
+        let mut v = base.clone();
+        v.version += 1;
+        let _ = v.value.apply(&request);
+        v.value.record_step(&base.value, Some(request));
+        v.next = Some(v.config.successor(BTreeSet::from([p, q]), false));
+        v
+    };
+    let first = n.agreed().value.clone();
+    let gave_up = leaving_out(&first);
+    n.check_reconfiguration(&first, &gave_up, &present).unwrap();
+    // Later, this node is a voter again, and the same command comes back.
+    let mut later = gave_up;
+    later.next = None;
+    let e = n
+        .check_reconfiguration(&later, &leaving_out(&later), &present)
+        .unwrap_err();
+    assert!(e.to_string().contains("omits available voters"), "{e}");
+}
+
 #[tokio::test]
 async fn protected_acceptor_requires_evidence_and_rejects_conflicting_recovery() {
     use super::{

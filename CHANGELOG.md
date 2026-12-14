@@ -69,6 +69,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a made-up value, and the proposer then offered that value, or sent its
   certificate, in every round, where the other voters refused it. A
   proposer now counts only the voters it trusts for the configuration.
+- A member making a change could take a present voter out of the voters by
+  sending that voter's old `GiveUpAcceptor` command again. The state
+  machine refused the command as a replay, but voters still left the voter
+  out. A voter now counts a give-up only in the change that the state
+  machine accepts it in.
 - A member that never answered could use up another member's streams to a
   relay. The relay kept waiting for the answer after the sender gave up on
   it. A node now stops serving a request when the sender stops waiting for

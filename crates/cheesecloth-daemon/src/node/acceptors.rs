@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Result, ensure};
 use cheesecloth_core::{
     NodeId,
-    state::{ClusterState, Command, MAX_ACCEPTORS, MIN_PROTECTED_ACCEPTORS, Permission},
+    state::{ClusterState, Command, MAX_ACCEPTORS, MIN_PROTECTED_ACCEPTORS, Outcome, Permission},
 };
 use pnyx::Change;
 use tracing::info;
@@ -28,21 +28,32 @@ const ABSENT_AFTER: Duration = Duration::from_secs(600);
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// The members of `value` that may hold the acceptor role in its successor,
-/// and the member that gave up the role in `value`'s step, if any. The
-/// proposer and every verifier work this out the same way.
-pub(super) fn eligible(value: &ClusterState) -> Result<(ClusterState, Option<NodeId>)> {
+/// and the member that gave up the role in `value`'s step, if any. `value`'s
+/// step must be from `base` (see `ClusterState::check_step`). The proposer
+/// and every verifier work this out the same way.
+///
+/// A `GiveUpAcceptor` counts only if the state machine accepts it from
+/// `base`. A refused one, such as a replay of an old one, is still a valid
+/// step, but it gives up nothing.
+pub(super) fn eligible(
+    base: &ClusterState,
+    value: &ClusterState,
+) -> (ClusterState, Option<NodeId>) {
     let mut eligible = value.clone();
     let mut gave_up = None;
-    if let Some(request) = value.step.as_ref().and_then(|s| s.command.as_ref()) {
-        // `GiveUpAcceptor` changes nothing in the state, so the signer is
-        // still a member of `value`, with its key.
-        let body = value.open_command(&request.command)?;
-        if body.command == Command::GiveUpAcceptor {
-            eligible.members.remove(&request.command.signer);
-            gave_up = Some(request.command.signer);
-        }
+    if let Some(request) = value.step.as_ref().and_then(|s| s.command.as_ref())
+        && request
+            .command
+            .decode()
+            .is_ok_and(|body| body.command == Command::GiveUpAcceptor)
+        && base.clone().apply(request) == Ok(Outcome::GaveUpAcceptor)
+    {
+        // `GiveUpAcceptor` removes no member, so the signer is still a
+        // member of `value`.
+        eligible.members.remove(&request.command.signer);
+        gave_up = Some(request.command.signer);
     }
-    Ok((eligible, gave_up))
+    (eligible, gave_up)
 }
 
 /// Desired size; absence only proposes a change, never installs a quorum.
@@ -236,7 +247,7 @@ impl Node {
         let Some(next) = &value.next else {
             return Ok(());
         };
-        let (eligible, gave_up) = eligible(&value.value)?;
+        let (eligible, gave_up) = eligible(&base.value, &value.value);
         if let Some(node) = gave_up {
             ensure!(
                 !next.acceptors.contains(&node),
