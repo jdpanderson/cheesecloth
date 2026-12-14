@@ -19,30 +19,34 @@ It is not:
  - Firewalled or ACL'ed. That's outside this tool's scope. Use your operating system's firewall if you want.
  - A hacker. It won't punch through unmapped NAT or figure out weird network topology, though I'd consider adding support if the concept is straightforward (and legal) if pressed.
 
-## What it is, More Formally
+## What It Is, More Formally
 
 Cheesecloth builds a peer-to-peer WireGuard mesh without a central server.
 Members agree on membership and settings through an authenticated, adaptive
 CASPaxos protocol. Relays help control messages cross NAT; WireGuard traffic
 always travels directly between peers.
 
-**Pre-release, still maturing.** Linux has end-to-end coverage with kernel WireGuard. macOS
-CI tests userspace WireGuard; multi-machine and NAT operation remain unvalidated.
-FreeBSD is unvalidated. Windows CI builds and tests the daemon and CLI on x64
-and arm64. The daemon runs as a Windows service; multi-machine operation
-there remains unvalidated. Mobile is not
-supported. See [Windows](docs/WINDOWS.md) for the service and what is weaker
-there. The consensus security layer has regression tests, but no independent
-audit or machine-checked Byzantine proof.
+**Pre-release, still maturing.**
+- Linux: end-to-end tests with kernel WireGuard.
+- macOS: CI tests userspace WireGuard. Multi-machine and NAT use are not
+  tested yet.
+- Windows: CI builds and tests on x64 and arm64, and the daemon runs as a
+  service. Multi-machine use is not tested yet. See [Windows](docs/WINDOWS.md)
+  for what is weaker there.
+- FreeBSD: not tested.
+- Mobile: not supported.
+
+The consensus layer has regression tests, but no independent audit or
+machine-checked proof.
 
 ## Quick Start
 
 Skim [the quick start](docs/QUICKSTART.md) to build Cheesecloth, start the
 daemon, join a second machine on Linux, and set network options.
 
-To skip the build, use a binary [release](https://github.com/jdpanderson/cheesecloth/releases)
+To skip the build, use a binary [release](https://github.com/jdpanderson/cheesecloth/releases).
 
-There are also packages for MacOS, Linux, and Windows that have basic tray/notification area apps:
+There are also packages for macOS, Linux, and Windows that have basic tray/notification area apps:
  - [cheesecloth-linux](https://github.com/jdpanderson/cheesecloth-linux) ([Releases](https://github.com/jdpanderson/cheesecloth-linux/releases))
  - [cheesecloth-macos](https://github.com/jdpanderson/cheesecloth-macos) ([Releases](https://github.com/jdpanderson/cheesecloth-macos/releases))
  - [cheesecloth-windows](https://github.com/jdpanderson/cheesecloth-windows) ([Releases](https://github.com/jdpanderson/cheesecloth-windows/releases))
@@ -50,15 +54,15 @@ There are also packages for MacOS, Linux, and Windows that have basic tray/notif
 
 ## Command-Line Cheat Sheet
 
-On a plain linux node:
+On a Linux node:
 
 ```sh
 # Create a new network, then invite another host
 sudo cheesecloth init
-sudo cheesecloth invite # emits a text token; it ages out after 30 minutes
+sudo cheesecloth invite # prints a token that works once, for 30 minutes
 
 # Join a network
-sudo cheesecloth join <token> # Join a network
+sudo cheesecloth join '<token>'
 
 # Check on network status, and its peers
 sudo cheesecloth status

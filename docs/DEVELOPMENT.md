@@ -52,7 +52,7 @@ cheesecloth-<version>-aarch64-pc-windows-msvc.exe
 SHA256SUMS
 ```
 
-`<version>` is the tag without its `v`, such as `0.4.0` or `0.4.0-rc1`.
+`<version>` is the tag without its `v`, such as `0.5.1` or `0.5.0-beta.0`.
 
 **The local API doc.** Desktop apps use only what
 [LOCAL-API.md](LOCAL-API.md) describes.
@@ -161,5 +161,5 @@ because blake3 does not cross-build for it with cargo-xwin.
 - [The design](DESIGN.md): architecture, settings and recovery.
 - [Consensus safety](CONSENSUS-SAFETY.md#validation-and-limits): what the
   model checks show.
-- [Hybrid identity](HYBRID-IDENTITY.md): the planned move to post-quantum
+- [Hybrid identity](HYBRID-IDENTITY.md): the move to post-quantum
   signatures, and the changes that let 256 members carry them.

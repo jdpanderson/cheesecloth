@@ -7,8 +7,6 @@ machine to it.
 
 - Rust 1.95 or later.
 - Clocks that are in sync on every machine.
-- `systemd-resolved` running, or another `resolvconf`. Cheesecloth uses it to
-  clean up DNS settings.
 - Root, to run the daemon. These examples use `sudo` for everything.
 
 ## Steps
@@ -89,8 +87,8 @@ group can then run every command except `stop`. See
 
 ## If the daemon will not start
 
-If cleanup failed last time, the daemon waits for the old interface to go.
-Remove it with `sudo ip link delete cheesecloth0`.
+If cleanup failed when it last stopped, the daemon won't start while the old
+interface exists. Remove it with `sudo ip link delete cheesecloth0`.
 
 ## More than one network
 

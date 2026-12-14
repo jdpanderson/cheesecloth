@@ -21,19 +21,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `max_members`.
 - A command counts as a replay when its signer and body match a recent
   command, whatever its signature. Before, the same command with a second
-  valid signature was applied again. With Ed25519 only the signer can make
-  a second signature, so this fixes no known attack. It prepares for
-  signature schemes where anyone can, such as ECDSA.
-- The agreed state records recent commands by a new key. Upgrade all nodes
-  together: a change, such as `invite`, fails unless the node that makes
-  it and a quorum of voters run the same release. Don't make changes in
-  the 10 minutes before an upgrade: such a command could be replayed once
-  after it.
+  valid signature was applied again. Anyone can make a second valid ECDSA
+  signature, so the new keys need this.
 - QUIC connections between nodes use hybrid post-quantum key exchange
   (X25519MLKEM768). Traffic recorded now stays private if X25519 is broken
   later, by a quantum computer or by a new classical attack, while
-  ML-KEM-768 holds. Nodes of older releases still connect, with X25519
-  alone. A later release will stop offering X25519 alone.
+  ML-KEM-768 holds.
 - TLS and userspace WireGuard use the aws-lc-rs crypto library instead of
   ring. Building for Windows on Arm needs clang-cl, from the C++ Clang
   tools of Visual Studio.
@@ -48,15 +41,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A node checks only the member records that changed when it takes in a
   new agreed state. Before, it checked the signature of every member's
   record.
-- A faulty member can make a node hold much less memory. A request over
-  64 KiB now waits for one of two large-request slots on its connection.
-  A member may have 32 two-way and 16 one-way streams open, down from 100
-  each, and each stream holds at most 256 KiB that the node hasn't read.
-  Soft-state pushes are limited to one 256 KiB batch.
+- A faulty member can make a node hold much less memory than before. A
+  request over 64 KiB now waits for one of two large-request slots on its
+  connection. A member may have 32 two-way and 16 one-way streams open, down
+  from 100 each, and each stream holds at most 256 KiB that the node hasn't
+  read. Soft-state pushes are limited to one 256 KiB batch.
 - Nodes send agreed states as the steps from a state the receiver holds.
   Before, each change sent about five copies of the whole state to each
-  voter, and each member fetched the whole state. Upgrade all nodes
-  together: nodes of older releases can't read these messages.
+  voter, and each member fetched the whole state.
 - After a change, only voters publish a new soft-state entry, and members
   fetch the new state from them. Before, every member published one, and
   every relay sent each entry to every member.
