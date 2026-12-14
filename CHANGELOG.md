@@ -63,6 +63,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gives each 5 seconds. A relay also holds an answer over 64 KiB only with
   one of the sender's large-request slots, and refuses to pass a message
   back to its sender.
+- One voter could stop every change. A proposer took a certificate in a
+  voter's answer as proof when it had a quorum of the voters that the
+  certificate itself named. So a voter could name itself the only voter of
+  a made-up value, and the proposer then offered that value, or sent its
+  certificate, in every round, where the other voters refused it. A
+  proposer now counts only the voters it trusts for the configuration.
 - A member that never answered could use up another member's streams to a
   relay. The relay kept waiting for the answer after the sender gave up on
   it. A node now stops serving a request when the sender stops waiting for
