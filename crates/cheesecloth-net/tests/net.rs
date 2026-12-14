@@ -73,7 +73,8 @@ struct Echo {
     /// Service 97 counts its calls here, then drops the caller's connection
     /// before answering (a lost answer). Service 95 never answers.
     runs: std::sync::atomic::AtomicUsize,
-    /// Service 94 counts its calls here, then never answers.
+    /// Service 94 counts its calls here, then never answers. Service 93
+    /// answers with 100 KiB.
     waiting: std::sync::atomic::AtomicUsize,
     net: Mutex<Option<Net>>,
 }
@@ -111,6 +112,9 @@ impl Handler for Echo {
             }
             if service == 99 {
                 return Err("refused".into());
+            }
+            if service == 93 {
+                return Ok(vec![0; 100 << 10]);
             }
             Ok(format!(
                 "{} from {} svc {}: {}",
@@ -804,6 +808,86 @@ async fn a_relay_passes_on_the_destinations_refusal() {
     // late, but through a relay the answer still arrives.
     let r = n1.net.request(n2.id, 97, vec![], T).await.unwrap();
     assert_eq!(r, b"too late");
+}
+
+#[tokio::test]
+async fn a_relay_refuses_to_forward_a_message_to_its_sender() {
+    let (_dir, relay, n1, _n2) = relayed().await;
+    for synchronized in [false, true] {
+        let error = n1
+            .net
+            .forward_via(relay.id, n1.id, 5, b"me".to_vec(), synchronized)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, cheesecloth_net::CallError::NotSent(_)),
+            "{error:#}"
+        );
+        assert!(format!("{error:#}").contains("to its sender"), "{error:#}");
+    }
+}
+
+/// Waits up to 10 s for `count` to reach `n`, then checks that it stays
+/// there for a moment.
+async fn settles_at(count: impl Fn() -> usize, n: usize) {
+    for _ in 0..500 {
+        if count() >= n {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(count(), n);
+}
+
+#[tokio::test]
+async fn a_relay_makes_four_synchronized_deliveries_at_a_time() {
+    let (_dir, relay, n1, n2) = relayed().await;
+    let waiting = || n2.handler.waiting.load(std::sync::atomic::Ordering::SeqCst);
+    // Six deliveries that n2 never answers.
+    let forwards: Vec<_> = (0..6)
+        .map(|_| {
+            let (net, via, to) = (n1.net.clone(), relay.id, n2.id);
+            tokio::spawn(async move { net.forward_via(via, to, 94, vec![], true).await })
+        })
+        .collect();
+    // Four are delivered, and the relay answers them at once. The other two
+    // wait for those deliveries to time out.
+    settles_at(waiting, 4).await;
+    assert_eq!(forwards.iter().filter(|f| f.is_finished()).count(), 4);
+    settles_at(waiting, 6).await;
+    for f in forwards {
+        assert!(f.await.unwrap().unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_relay_holds_large_answers_only_with_a_large_slot() {
+    let (_dir, relay, n1, n2) = relayed().await;
+    let waiting = || n2.handler.waiting.load(std::sync::atomic::Ordering::SeqCst);
+    let forward = |service: u8, body: Vec<u8>| {
+        let (net, via, to) = (n1.net.clone(), relay.id, n2.id);
+        tokio::spawn(async move { net.forward_via(via, to, service, body, false).await })
+    };
+    // Two large requests that n2 never answers hold both large slots of n1's
+    // connection to the relay.
+    let large: Vec<_> = (0..2).map(|_| forward(94, vec![0; 100 << 10])).collect();
+    settles_at(waiting, 2).await;
+    // A small request with a large answer waits for a slot, but one with a
+    // small answer doesn't.
+    let large_answer = forward(93, vec![]);
+    let small = n1
+        .net
+        .forward_via(relay.id, n2.id, 5, b"small".to_vec(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&small).ends_with(": small"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!large_answer.is_finished());
+    for f in large.into_iter().chain([large_answer]) {
+        f.abort();
+    }
 }
 
 #[tokio::test]

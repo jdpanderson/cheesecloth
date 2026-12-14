@@ -12,7 +12,9 @@ use quinn::{Connection, VarInt};
 use tracing::debug;
 
 use crate::{
-    CallError, Handler, Net, tls,
+    CallError, Handler, Net,
+    conn::{SMALL_REQUEST, Share, read_body},
+    tls,
     wire::{
         DirectRequest, Envelope, ForwardOutcome, ForwardRequest, Kind, MAX_MESSAGE, check_payload,
         decode_response, header, seq_from_ms, seq_ms,
@@ -28,6 +30,22 @@ const FORWARD_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// longer.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a relay tries a synchronized delivery. Its answer is dropped,
+/// and a late delivery is of no use.
+const SYNCHRONIZED_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How `call_reading` reads an answer.
+enum Answer<'a> {
+    /// Up to the message limit, at once: the answer to this node's own
+    /// request.
+    Whole,
+    /// Up to the message limit, but more than `SMALL_REQUEST` only with a
+    /// large slot for `Share`'s request: an answer this node relays.
+    Relayed(&'a mut Share),
+    /// Up to `SMALL_REQUEST`: an answer this node drops.
+    Dropped,
+}
+
 impl Net {
     /// Sends one request on a new stream and waits for the answer.
     ///
@@ -40,6 +58,19 @@ impl Net {
         kind: Kind,
         cluster: ClusterId,
         body: &[u8],
+    ) -> Result<Vec<u8>, CallError> {
+        self.call_reading(conn, kind, cluster, body, Answer::Whole)
+            .await
+    }
+
+    /// `call`, reading the answer as `answer` says.
+    async fn call_reading(
+        &self,
+        conn: &Connection,
+        kind: Kind,
+        cluster: ClusterId,
+        body: &[u8],
+        answer: Answer<'_>,
     ) -> Result<Vec<u8>, CallError> {
         if body.len() > kind.max_message() {
             return Err(CallError::NotSent(anyhow!(
@@ -54,8 +85,17 @@ impl Net {
             .map_err(|e| not_sent(&e))?;
         send.write_all(body).await.map_err(|e| not_sent(&e))?;
         send.finish().map_err(|e| not_sent(&e))?;
-        let lost = |e: &dyn std::fmt::Display| CallError::Lost(anyhow!("{e}"));
-        let buf = recv.read_to_end(MAX_MESSAGE).await.map_err(|e| lost(&e))?;
+        let lost = |e: &dyn std::fmt::Display| CallError::Lost(anyhow!("{e:#}"));
+        let buf = match answer {
+            Answer::Whole => recv.read_to_end(MAX_MESSAGE).await.map_err(|e| lost(&e))?,
+            Answer::Relayed(share) => read_body(&mut recv, MAX_MESSAGE, SMALL_REQUEST, share)
+                .await
+                .map_err(|e| lost(&e))?,
+            Answer::Dropped => recv
+                .read_to_end(SMALL_REQUEST)
+                .await
+                .map_err(|e| lost(&e))?,
+        };
         let t1 = now_ms();
         let (theirs, res) = decode_response(&buf).map_err(|e| lost(&e))?;
         if let Ok(peer) = tls::peer_id(conn)
@@ -224,11 +264,17 @@ impl Net {
     /// Relay side of a forward. Errors before anything is sent to the
     /// destination are returned as errors (the origin may try another relay);
     /// what happened after that is reported in the `ForwardOutcome`.
+    ///
+    /// The relay holds the request's large body or answer only with a large
+    /// slot of the sender's connection (see `Share`). It makes a few
+    /// synchronized deliveries at once for each connection, and gives each
+    /// `SYNCHRONIZED_TIMEOUT`.
     pub(crate) async fn relay(
         &self,
         from_conn: &Connection,
         peer: NodeId,
         req: ForwardRequest,
+        share: &mut Share,
     ) -> Result<Vec<u8>> {
         ensure!(
             self.dir().is_relay(&self.0.me),
@@ -242,6 +288,7 @@ impl Net {
             req.envelope.signer == peer && env.from == peer,
             "can only forward own messages"
         );
+        ensure!(env.to != peer, "can't forward a message to its sender");
         ensure!(self.dir().is_member(&env.to), "destination is not a member");
         let to_conn = self
             .live(&env.to)
@@ -249,21 +296,35 @@ impl Net {
         let cluster = self.cluster_id().context("not in a cluster")?;
         let body = postcard::to_stdvec(&req.envelope)?;
         if req.synchronized {
+            // The delivery outlives this request, so it takes the request's
+            // large slot, if any, with the body.
+            let held = (share.synchronized().await?, share.slot.take());
             // One-way delay estimates: half of each connection's RTT.
             let d_from = from_conn.rtt() / 2;
             let d_to = to_conn.rtt() / 2;
             let net = self.clone();
             let deliver_after = d_from.saturating_sub(d_to);
             tokio::spawn(async move {
-                tokio::time::sleep(deliver_after).await;
-                if let Err(e) = net.call(&to_conn, Kind::Deliver, cluster, &body).await {
-                    debug!("synchronized delivery failed: {e:#}");
+                let deliver = async {
+                    tokio::time::sleep(deliver_after).await;
+                    net.call_reading(&to_conn, Kind::Deliver, cluster, &body, Answer::Dropped)
+                        .await
+                };
+                match tokio::time::timeout(SYNCHRONIZED_TIMEOUT, deliver).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => debug!("synchronized delivery failed: {e:#}"),
+                    Err(_) => debug!("synchronized delivery timed out"),
                 }
+                drop(held);
             });
             tokio::time::sleep(d_to.saturating_sub(d_from)).await;
             return Ok(postcard::to_stdvec(&ForwardOutcome::Answered(None))?);
         }
-        let outcome = match self.call(&to_conn, Kind::Deliver, cluster, &body).await {
+        let answer = Answer::Relayed(share);
+        let outcome = match self
+            .call_reading(&to_conn, Kind::Deliver, cluster, &body, answer)
+            .await
+        {
             Ok(resp) => match postcard::from_bytes::<Signed<Envelope>>(&resp) {
                 Ok(signed) => ForwardOutcome::Answered(Some(signed)),
                 Err(e) => ForwardOutcome::Lost(format!("unreadable answer: {e}")),

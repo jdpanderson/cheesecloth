@@ -137,14 +137,16 @@ every relay sent each entry to every member.
 
 These are estimates from the code and measured signing times, for one change
 with 7 voters and 3 relays. The memory estimate counts the 7 MiB message
-limit of the new identity.
+limit of the new identity, for one connection. Most of it is answers: a
+member may ask for a whole state on each of its 32 streams, and not read
+the answers.
 
 | | Before A–E | After A–E |
 | --- | --- | --- |
 | Proposer upload | 51 MB | about 1.5 MB |
 | Relay upload | 390 MB | about 10 MB |
 | CPU per relay | 8.5 s | under 0.1 s |
-| Memory, worst case from one faulty member | 1 GiB | under 110 MiB |
+| Memory, worst case from one faulty member | 1 GiB | about 160 MiB |
 
 ## Compatibility
 
