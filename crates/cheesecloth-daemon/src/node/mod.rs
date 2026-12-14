@@ -270,6 +270,8 @@ impl Node {
         let n = self.clone();
         self.lifetime.spawn(async move { n.acceptors_loop().await });
         let n = self.clone();
+        self.lifetime.spawn(async move { n.ping_loop().await });
+        let n = self.clone();
         self.lifetime
             .spawn(async move { crate::wgrec::run(n).await });
         let n = self.clone();
@@ -322,6 +324,7 @@ impl Node {
                         svc::State::ID => node.answer::<svc::State>(from, &body).await,
                         svc::Commit::ID => node.answer::<svc::Commit>(from, &body).await,
                         svc::Punch::ID => node.answer::<svc::Punch>(from, &body).await,
+                        svc::Ping::ID => node.answer::<svc::Ping>(from, &body).await,
                         _ => bail!("unknown service {service}"),
                     }
                 })
@@ -504,6 +507,12 @@ impl Serve<svc::Commit> for Node {
 impl Serve<svc::Punch> for Node {
     async fn serve(&self, from: NodeId, request: PunchMessage) -> Result<PunchReply> {
         Ok(crate::wgrec::handle_punch(self, from, request).await)
+    }
+}
+
+impl Serve<svc::Ping> for Node {
+    async fn serve(&self, _from: NodeId, _request: ()) -> Result<()> {
+        Ok(())
     }
 }
 

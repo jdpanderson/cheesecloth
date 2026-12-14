@@ -92,6 +92,17 @@ pub mod svc {
         type Request = Relative<Verification<WireState>>;
         type Response = Answer<Certificate>;
     }
+
+    /// "Show me you are alive." A voter sends it through a relay to members
+    /// it has no connection to. The member's signed answer, empty, shows
+    /// the voter that the member is alive (see `Node::confirmed`).
+    pub struct Ping;
+
+    impl Service for Ping {
+        const ID: u8 = 7;
+        type Request = ();
+        type Response = ();
+    }
 }
 
 /// A fetch of the agreed state (see `svc::Fetch`).

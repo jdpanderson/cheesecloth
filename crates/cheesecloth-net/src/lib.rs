@@ -143,6 +143,9 @@ struct Inner {
     seq: AtomicU64,
     /// Members' clock offsets from ours (ms), and when each was measured.
     clocks: Mutex<HashMap<NodeId, (i64, Instant)>>,
+    /// When this node sent the latest request that each member answered
+    /// through a relay (see `Net::confirmed`).
+    answered: Mutex<HashMap<NodeId, Instant>>,
     dial_timeout: Duration,
     guest_read_timeout: Duration,
     guest_idle: Duration,
@@ -248,6 +251,7 @@ impl Bound {
             seen: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
             clocks: Mutex::new(HashMap::new()),
+            answered: Mutex::new(HashMap::new()),
             dial_timeout: opts.dial_timeout,
             guest_read_timeout: opts.guest_read_timeout,
             guest_idle: opts.guest_idle,
@@ -324,5 +328,36 @@ impl Net {
         let mut clocks = self.0.clocks.lock();
         clocks.retain(|_, (_, at)| at.elapsed() < CLOCK_FRESH_FOR);
         clocks.iter().map(|(n, (o, _))| (*n, *o)).collect()
+    }
+
+    /// Notes that `peer` answered, through a relay, a request this node sent
+    /// at `sent`. Keeps entries for members only, so the table stays small.
+    fn record_answer(&self, peer: NodeId, sent: Instant) {
+        let mut answered = self.0.answered.lock();
+        answered.retain(|n, _| self.dir().is_member(n));
+        let at = answered.entry(peer).or_insert(sent);
+        *at = (*at).max(sent);
+    }
+
+    /// The members that have shown this node they are alive within
+    /// `within`: those with an open connection to it, and those that
+    /// answered, through a relay, a request it sent within `within`.
+    ///
+    /// Both are first-hand. A connection is made with the member's key, and
+    /// QUIC closes it when no packet has come for the idle timeout. A
+    /// relayed answer is signed by the member and names the request, so a
+    /// relay can't make one up or send an old one again. What other members
+    /// report, such as their soft state, doesn't count here.
+    pub fn confirmed(&self, within: Duration) -> BTreeSet<NodeId> {
+        let mut nodes: BTreeSet<NodeId> = self
+            .0
+            .answered
+            .lock()
+            .iter()
+            .filter(|(_, sent)| sent.elapsed() < within)
+            .map(|(n, _)| *n)
+            .collect();
+        nodes.extend(self.connections().into_iter().map(|c| c.node));
+        nodes
     }
 }

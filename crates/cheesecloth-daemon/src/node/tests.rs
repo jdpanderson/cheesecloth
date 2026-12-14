@@ -1444,6 +1444,13 @@ async fn a_leaving_node_made_an_acceptor_again_is_refused_then_leaves() {
     // a's check (run now, not in 10 s) makes all three acceptors.
     nodes[0].check_acceptors().await.unwrap();
     assert_eq!(nodes[0].agreed().value.acceptors(), &ids, "3 acceptors");
+    // b and c reach each other only through a, so each counts the other
+    // present only once it has answered a ping (see `Node::present`). The
+    // pings are background tasks, stopped below.
+    eventually("the voters to see each other alive", 30, || async {
+        nodes.iter().all(|n| n.confirmed().is_superset(&ids))
+    })
+    .await;
 
     // Control the order of the handoff and re-selection below. Background
     // maintenance could otherwise re-add a before the test asks it to.
@@ -1717,6 +1724,92 @@ async fn a_replayed_give_up_does_not_take_a_voter_out() {
         .check_reconfiguration(&later, &leaving_out(&later), &present)
         .unwrap_err();
     assert!(e.to_string().contains("omits available voters"), "{e}");
+}
+
+/// A voter picks and checks the voters only with members it has seen alive
+/// itself: through a connection, or a signed answer to a ping through a
+/// relay. Soft state doesn't count, even when both ends list a link: a
+/// relay can keep listing members that stopped, whose last entries still
+/// list the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_counts_only_members_it_has_seen_alive() {
+    let (daemons, _dirs) = cluster(&[RelayMode::Always, RelayMode::Auto, RelayMode::Auto]).await;
+    let nodes: Vec<_> = daemons.iter().map(|d| d.node().unwrap()).collect();
+    let (relay, b, c) = (&nodes[0], &nodes[1], &nodes[2]);
+    relay.check_acceptors().await.unwrap();
+    eventually("b to be a voter", 30, || async {
+        b.agreed().value.acceptors().contains(&b.me)
+    })
+    .await;
+    // b reaches c only through the relay, and sees c answer its pings.
+    eventually("b to see c alive", 30, || async {
+        b.present().contains(&c.me)
+    })
+    .await;
+    assert!(!b.net.is_connected(&c.me));
+
+    // Two members with `vote` that never run, as if they had stopped.
+    let ghosts = [Identity::generate(), Identity::generate()];
+    for (i, ghost) in ghosts.iter().enumerate() {
+        let secret = [i as u8 + 1; 32];
+        relay
+            .submit(create_invite(invite_id(&secret)))
+            .await
+            .unwrap();
+        let joiner = ghost.seal(Domain::MemberInfo, &info_of(ghost));
+        let redeem = Command::RedeemInvite { secret, joiner };
+        let redeem = signed(&relay.identity, Some(relay.cluster_id), redeem);
+        relay.write(redeem).await.unwrap().unwrap();
+    }
+    let [g1, g2] = ghosts.each_ref().map(Identity::node_id);
+    eventually("b to learn of the new members", 30, || async {
+        b.agreed().state().is_member(&g2)
+    })
+    .await;
+
+    // The relay lists both, and their last entries list the relay. These
+    // entries are newer than any the relay publishes during the test.
+    let seq = cheesecloth_core::now_ms() + 3_600_000;
+    let mut listed = b.soft.lock().get(&relay.me).unwrap().clone();
+    listed.connected.extend([g1, g2]);
+    listed.connected.sort();
+    listed.seq = seq;
+    let mut forged = vec![soft_entry(&relay.identity, listed)];
+    for ghost in &ghosts {
+        let last = SoftState {
+            seq,
+            connected: vec![relay.me],
+            ..Default::default()
+        };
+        forged.push(soft_entry(ghost, last));
+    }
+    {
+        let agreed = b.agreed();
+        let mut soft = b.soft.lock();
+        for entry in forged {
+            assert!(soft.merge(entry, agreed.state()));
+        }
+    }
+    let live = b.live();
+    assert!(live.contains(&g1) && live.contains(&g2));
+    let present = b.present();
+    assert_eq!(present, BTreeSet::from([relay.me, b.me, c.me]));
+    assert!(!b.candidate(&g1, &present).present);
+
+    // A set with both of them. Soft state shows its quorum reachable, but
+    // only three of its five voters are alive, and it needs four.
+    let base = b.agreed().value.clone();
+    let mut next = base.clone();
+    next.version += 1;
+    next.value = base.value.reconfigured();
+    let five = BTreeSet::from([relay.me, b.me, c.me, g1, g2]);
+    next.next = Some(next.config.successor(five, true));
+    assert_eq!(next.next.as_ref().unwrap().quorum(), 4);
+    assert!(b.check_reconfiguration(&base, &next, &live).is_ok());
+    let e = b
+        .check_reconfiguration(&base, &next, &b.present())
+        .unwrap_err();
+    assert!(e.to_string().contains("no reachable quorum"), "{e}");
 }
 
 #[tokio::test]

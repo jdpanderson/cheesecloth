@@ -195,7 +195,7 @@ impl Node {
             super::consensus::check_size(&b.value, &v.value.value)?;
             if let Some(next) = &v.value.next {
                 super::acceptors::check_set(next, b, &v.value.value).map_err(anyhow::Error::msg)?;
-                self.check_reconfiguration(b, &v.value, &self.live())?;
+                self.check_reconfiguration(b, &v.value, &self.present())?;
             } else {
                 // A change that removes a voter closes its configuration and
                 // names new voters, as `Node::change_to` does. Otherwise the

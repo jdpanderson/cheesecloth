@@ -3,7 +3,7 @@
 
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -206,6 +206,7 @@ impl Net {
             .cluster_id()
             .context("not in a cluster")
             .map_err(not_sent)?;
+        let sent = Instant::now();
         let seq = self.next_seq();
         let envelope = self.0.identity.seal(
             Domain::Forwarded,
@@ -258,6 +259,7 @@ impl Net {
         if !(env.cluster == cluster && env.reply_to == Some(seq)) {
             return Err(bad("mismatched response"));
         }
+        self.record_answer(to, sent);
         Ok(Some(env.body))
     }
 
