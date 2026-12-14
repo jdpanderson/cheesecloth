@@ -1074,6 +1074,18 @@ async fn a_member_without_permissions_uses_the_mesh_but_cant_change_it() {
         "{:?}",
         status.warnings
     );
+    // Its member record says so too. b offered to relay when it joined, so
+    // its reachability loop corrects the record with a change of its own.
+    // (If the loop's first try comes before b is connected, it tries again
+    // 10 s later.) Wait until both nodes have that change. Otherwise it can
+    // run at the same time as the changes below: each change's prepare makes
+    // a's acceptor refuse the other change's round, and on a slow machine
+    // both can start again and again until one runs out of time.
+    eventually("b's member record to say it doesn't relay", 30, || async {
+        nb.agreed().state().members[&nb.me].info == nb.my_info()
+            && !na.agreed().state().members[&nb.me].info.relay
+    })
+    .await;
     // Invite tokens list only members with the vote permission.
     let token: cheesecloth_core::token::InviteToken = a
         .invite(Permissions::ALL)
