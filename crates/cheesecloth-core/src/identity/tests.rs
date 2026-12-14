@@ -107,12 +107,8 @@ fn keys_are_created_once_and_reloaded() {
 
 /// A private key made once by `Identity::generate_secret`.
 const SECRET: &str = "83beffc2343e9310af0050a1a560ac2591328b7dc2c08f45d57d0ecde6af051e\
-     3081a40201010430d5a485fde268906f8983282819e47f8242501a21bd357c4c\
-     ea0d32fd317849a29ad970a37a4c511a5b0976c7f52a9adea00706052b810400\
-     22a16403620004212f4b34d889021bfc7770a9c2043a4fe77440176e2fd04c34\
-     f9b11a224c4cd633d16de295c20d7b12d2a33c067f596868acc97cb1e085e4ed\
-     f99419f589b0cf91addf9b117b87cac43cfadc14c335ebc6c7103fac72dc586f\
-     b5878c29794425";
+     303e0201010430d5a485fde268906f8983282819e47f8242501a21bd357c4cea\
+     0d32fd317849a29ad970a37a4c511a5b0976c7f52a9adea00706052b81040022";
 
 fn golden_identity() -> Identity {
     Identity::from_secret(&HEXLOWER.decode(SECRET.as_bytes()).unwrap()).unwrap()
@@ -140,6 +136,61 @@ fn keys_and_envelopes_keep_their_bytes() {
     assert_eq!(sealed[..34], golden[..34]);
     // A signature that is cut short doesn't decode.
     assert!(postcard::from_bytes::<Signed<u32>>(&golden[..golden.len() - 1]).is_err());
+}
+
+/// RFC 10073's test case for `MLDSA65-ECDSA-P384-SHA512` (Appendix E). See
+/// `rfc10073.json.license` for where it comes from.
+#[derive(Deserialize)]
+struct Vectors {
+    m: String,
+    ctx: String,
+    tests: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Case {
+    tc_id: String,
+    pk: String,
+    sk: String,
+    s: String,
+    s_with_context: String,
+}
+
+/// Our keys and signatures are the standard's: we read its private key,
+/// make its public key, and accept its signatures.
+#[test]
+fn rfc_10073_test_vectors_pass() {
+    let vectors: Vectors = serde_json::from_str(include_str!("rfc10073.json")).unwrap();
+    let base64 = |s: &str| BASE64.decode(s.as_bytes()).unwrap();
+    let [case] = &vectors.tests[..] else {
+        panic!("one test case")
+    };
+    assert_eq!(case.tc_id, "id-MLDSA65-ECDSA-P384-SHA512");
+    let (m, ctx) = (base64(&vectors.m), base64(&vectors.ctx));
+    let sk = base64(&case.sk);
+    let key = PublicKey::from_bytes(&base64(&case.pk)).unwrap();
+    let s = Signature::from_bytes(base64(&case.s)).unwrap();
+    let s_ctx = Signature::from_bytes(base64(&case.s_with_context)).unwrap();
+
+    // The private key gives the public key.
+    let id = Identity::from_secret(&sk).unwrap();
+    assert_eq!(id.public_key(), &key);
+    // Both signatures are valid, each only in its own context.
+    assert!(verify_with_context(&key, b"", &m, &s).is_ok());
+    assert!(verify_with_context(&key, &ctx, &m, &s_ctx).is_ok());
+    assert!(verify_with_context(&key, &ctx, &m, &s).is_err());
+    assert!(verify_with_context(&key, b"", &m, &s_ctx).is_err());
+    // A new signature with the private key is valid with the public key.
+    let ours = id.sign_with_context(&ctx, &m);
+    assert!(verify_with_context(&key, &ctx, &m, &ours).is_ok());
+    // A new private key has the standard's form: only the ML-DSA seed and
+    // the P-384 private value differ.
+    let new = Identity::generate_secret();
+    let value = MLDSA_SEED_LEN + P384_SECRET_HEAD.len();
+    assert_eq!(new.len(), sk.len());
+    assert_eq!(new[MLDSA_SEED_LEN..value], sk[MLDSA_SEED_LEN..value]);
+    assert_eq!(new[value + 48..], sk[value + 48..]);
 }
 
 impl<T> Signed<T> {
