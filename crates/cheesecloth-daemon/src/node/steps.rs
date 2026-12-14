@@ -136,12 +136,9 @@ impl Encoder<'_> {
         let steps = match &st.step {
             Some(step) if step.from == self.reference => Some(vec![step.clone()]),
             // No larger than the state may be, so a message with steps is
-            // no larger than one with the state.
-            Some(step) => self.log.lock().chain(
-                &self.reference,
-                step,
-                cheesecloth_core::state::MAX_STATE_BYTES,
-            ),
+            // no larger than one with the state, and fits the message limit
+            // of every build in the network.
+            Some(step) => self.log.lock().chain(&self.reference, step, st.max_bytes()),
             None => None,
         };
         steps.map_or_else(|| WireState::Full(Box::new(st.clone())), WireState::Steps)

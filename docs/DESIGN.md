@@ -265,16 +265,16 @@ connections.
 
 | Resource | Limit |
 | --- | --- |
-| Members | `MAX_MEMBERS`, set when built: 256 |
-| Agreed state | 10 KiB per member of `MAX_MEMBERS`: 2.5 MiB |
-| Request or response | Two agreed states and 2 MiB: 7 MiB |
+| Members | `max_members`, the founder's `MAX_MEMBERS`: 256 by default |
+| Agreed state | 10 KiB per member of `max_members`: 2.5 MiB |
+| Request or response | Two agreed states of this build's `MAX_MEMBERS` and 2 MiB: 7 MiB |
 | Requests over 64 KiB, and the answers a relay passes on for them | 2 at a time per member connection |
 | Timed messages a relay passes on | 4 at a time per member connection, 5 seconds each |
 | Streams per member connection | 32 two-way, 16 one-way |
 | Unread data per stream | 256 KiB |
 | Join request | 64 KiB |
 | Proofs per message | 1 MiB |
-| Keys of removed members | `MAX_MEMBERS`, each for `catch_up_days` and a day |
+| Keys of removed members | `max_members`, each for `catch_up_days` and a day |
 | Soft state per node | 128 KiB, 32 addresses per list, 1,024 connections or observations |
 | Soft-state batch | 256 KiB |
 | Soft state from unknown members | 256 entries |

@@ -61,7 +61,7 @@ Not covered:
 - The agreed state keeps the key of a removed member for `catch_up_days`,
   and a day more for clock differences. Removing an acceptor closes its
   configuration, and a node that catches up checks the transitions that
-  acceptor signed. At most `MAX_MEMBERS` such keys are kept. A removed
+  acceptor signed. At most `max_members` such keys are kept. A removed
   member's key gives it no rights.
 - A certificate is checked with the keys of the state it is about, then the
   keys of the checking node's own state. Transitions carry no state, so they
@@ -77,9 +77,13 @@ Not covered:
 
 ## Size limits
 
-- `MAX_MEMBERS`, 256 by default, sets the byte limits. The agreed state may
-  be 10 KiB per member (2.5 MiB). A message may hold two states, 1 MiB of
-  transitions and 1 MiB more (7 MiB).
+- `MAX_MEMBERS`, 256 by default, sets the message limits. A message may
+  hold two states, 1 MiB of transitions and 1 MiB more (7 MiB).
+- The network's `max_members`, its founder's `MAX_MEMBERS`, sets the limits
+  that all nodes must agree on. The agreed state may be 10 KiB per member
+  (2.5 MiB at 256), and at most `max_members` keys of removed members are
+  kept. So nodes of builds with higher limits make the same states, and
+  their messages fit the limits of the other nodes.
 - The state machine refuses a join past the limit with a clear error.
 - The genesis command records the limit. A joining node sends its own
   limit, and a member refuses the join if it's lower, before anything

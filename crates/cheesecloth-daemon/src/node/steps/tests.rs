@@ -236,3 +236,45 @@ fn the_states_in_an_answer_are_sent_as_steps() {
         assert_eq!(decoder.paxos_answer(wire).unwrap().reply, reply);
     }
 }
+
+/// Steps are sent only while they are no larger than the state may be in
+/// the network, whatever this build's limit. A node of a build with a
+/// larger limit then sends no message that others can't take.
+#[test]
+fn steps_are_sent_only_while_they_fit_the_networks_state_limit() {
+    use cheesecloth_core::state::Request;
+
+    use crate::testing::{create_invite, signed};
+    let id = cheesecloth_core::Identity::generate();
+    // Four steps of a signed command each, about 3.5 KiB.
+    let after = |first: ClusterState| {
+        let mut all = vec![first];
+        for i in 0..4u8 {
+            let prev = all.last().unwrap();
+            let command = signed(&id, None, create_invite([i; 32]));
+            let mut next = prev.clone();
+            next.record_step(prev, Some(Request::new(1, prev, command)));
+            all.push(next);
+        }
+        all
+    };
+    let first = ClusterState {
+        now_ms: 1,
+        ..Default::default()
+    };
+    // A network of at most one member may have a state of 10 KiB.
+    let small = ClusterState {
+        settings: Some(cheesecloth_core::state::Settings {
+            max_members: 1,
+            ..cheesecloth_core::state::Settings::new("100.64.0.0/24".parse().unwrap())
+        }),
+        ..first.clone()
+    };
+    for (s, four_as_steps) in [(after(first), true), (after(small), false)] {
+        let log = log_of(&s);
+        let send = |st: &ClusterState| encoder(&s[0], &log).state(st, &st.hash());
+        assert!(matches!(send(&s[2]), WireState::Steps(steps) if steps.len() == 2));
+        let four = send(&s[4]);
+        assert_eq!(matches!(four, WireState::Steps(_)), four_as_steps);
+    }
+}

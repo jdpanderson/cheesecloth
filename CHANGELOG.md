@@ -15,10 +15,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the network again with this release. A node that finds a key from an
   older release says so at start. The control protocol is `cheesecloth/3`.
 - A network has at most `MAX_MEMBERS` members, 256 by default, set when
-  building. The byte limits follow from it. A join past the limit is
-  refused (`network_full`), and so is a join from a build with a lower
-  limit (`unsupported_network`). `config get` shows the limit as
-  `max_members`.
+  building. The message limits follow from it. The network records its
+  founder's limit, and the size of the agreed state follows from that. A
+  join past the limit is refused (`network_full`), and so is a join from a
+  build with a lower limit (`unsupported_network`). `config get` shows the
+  limit as `max_members`.
 - A command counts as a replay when its signer and body match a recent
   command, whatever its signature. Before, the same command with a second
   valid signature was applied again. Anyone can make a second valid ECDSA

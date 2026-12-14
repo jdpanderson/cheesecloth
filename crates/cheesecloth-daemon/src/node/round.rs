@@ -192,11 +192,7 @@ impl Node {
                 cheesecloth_core::now_ms() + crate::clock::MAX_SKEW.as_millis() as u64,
             )?;
             super::acceptors::check_policy(b, &v.value.value).map_err(anyhow::Error::msg)?;
-            super::consensus::check_size(
-                &b.value,
-                &v.value.value,
-                cheesecloth_core::state::MAX_STATE_BYTES,
-            )?;
+            super::consensus::check_size(&b.value, &v.value.value)?;
             if let Some(next) = &v.value.next {
                 super::acceptors::check_set(next, b, &v.value.value).map_err(anyhow::Error::msg)?;
                 self.check_reconfiguration(b, &v.value, &self.live())?;
