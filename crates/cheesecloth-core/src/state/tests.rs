@@ -134,7 +134,7 @@ fn genesis_founder_is_first_member() {
 }
 
 #[test]
-fn invite_is_single_use_and_burnt_on_failure() {
+fn an_invite_is_single_use_burnt_on_failure_and_expires() {
     let (a, b, c) = (Node::new(), Node::new(), Node::new());
     let mut st = genesis(&a);
     invite(&mut st, &a, 2000, [5; 32]);
@@ -160,16 +160,12 @@ fn invite_is_single_use_and_burnt_on_failure() {
         redeem(&mut st, &a, &c, 7000, [6; 32]),
         Err(CommandError::InviteUnknown)
     );
-}
 
-#[test]
-fn invite_expires_after_ttl() {
-    let (a, b) = (Node::new(), Node::new());
-    let mut st = genesis(&a);
-    invite(&mut st, &a, 2000, [5; 32]);
-    let late = 2000 + ms(INVITE_TTL) + 1;
+    // Past its time to live.
+    invite(&mut st, &a, 8000, [7; 32]);
+    let late = 8000 + ms(INVITE_TTL) + 1;
     assert_eq!(
-        redeem(&mut st, &a, &b, late, [5; 32]),
+        redeem(&mut st, &a, &c, late, [7; 32]),
         Err(CommandError::InviteUnknown)
     );
 }
@@ -187,6 +183,19 @@ fn non_members_and_replays_are_refused() {
     assert_eq!(st.apply(&req), Err(CommandError::Replay));
     // The first answer is kept with the command, refusals too.
     assert_eq!(st.applied(&req.command), Some(&first));
+    // The same command with a second valid signature is a replay too.
+    // Only the clock moves.
+    let again = Request {
+        at_ms: 3050,
+        command: req.command.signed_again(&a.id, Domain::Command),
+    };
+    assert_ne!(again.command, req.command);
+    let before = st.clone();
+    assert_eq!(st.apply(&again), Err(CommandError::Replay));
+    assert_eq!(st.applied(&again.command), Some(&first));
+    assert_eq!(st.now_ms, 3050);
+    st.now_ms = before.now_ms;
+    assert_eq!(st, before);
     let refused = a.cmd(
         st.cluster_id,
         3100,
@@ -206,29 +215,6 @@ fn non_members_and_replays_are_refused() {
     // Refused before the replay check: not recorded, so it can be sent
     // again at a better time.
     assert_eq!(st.applied(&stale.command), None);
-}
-
-#[test]
-fn a_command_signed_again_is_a_replay() {
-    let a = Node::new();
-    let mut st = genesis(&a);
-    let req = a.cmd(st.cluster_id, 3000, create_invite([1; 32]));
-    let first = st.apply(&req);
-    assert!(first.is_ok());
-
-    // The same command with a second valid signature.
-    let again = Request {
-        at_ms: 3100,
-        command: req.command.signed_again(&a.id, Domain::Command),
-    };
-    assert_ne!(again.command, req.command);
-    let before = st.clone();
-    assert_eq!(st.apply(&again), Err(CommandError::Replay));
-    assert_eq!(st.applied(&again.command), Some(&first));
-    // Only the clock moves.
-    assert_eq!(st.now_ms, 3100);
-    st.now_ms = before.now_ms;
-    assert_eq!(st, before);
 }
 
 #[test]
@@ -298,17 +284,6 @@ fn rejection_drops_a_pending_join() {
 }
 
 #[test]
-fn threshold_cannot_exceed_possible_approvers() {
-    let a = Node::new();
-    let mut st = genesis(&a);
-    let out = set(&mut st, &a, 2000, SettingChange::ApprovalsRequired(1));
-    assert!(
-        matches!(out, Err(CommandError::InvalidSetting(_))),
-        "{out:?}"
-    );
-}
-
-#[test]
 fn ipv4_addresses_are_reused_after_removal() {
     let (a, b, c) = (Node::new(), Node::new(), Node::new());
     let mut st = cluster(&a, &[&b]);
@@ -326,102 +301,87 @@ fn ipv4_addresses_are_reused_after_removal() {
 }
 
 #[test]
-fn wireguard_keys_are_unique() {
-    let (a, b) = (Node::new(), Node::new());
-    let mut st = genesis(&a);
-    invite(&mut st, &a, 2000, [1; 32]);
-    let out = st.apply(&a.cmd(
-        st.cluster_id,
-        2100,
-        Command::RedeemInvite {
-            secret: [1; 32],
-            joiner: b.info_with(|i| i.wg_key = WgKey(a.nid().0)),
-        },
-    ));
-    assert_invalid_member(&out);
-    assert!(!st.is_member(&b.nid()));
-}
-
-#[test]
-fn tampered_member_records_are_detected() {
-    let (a, b) = (Node::new(), Node::new());
-    let mut st = cluster(&a, &[&b]);
+fn member_records_are_verified_unless_already_checked() {
+    let (a, b, c) = (Node::new(), Node::new(), Node::new());
+    let st = cluster(&a, &[&b, &c]);
     assert!(st.verify_members(None).is_ok());
-    let checked = st.clone();
+
     // Swapping b's WireGuard key without b's signature is caught, also when
     // the other records are skipped as already checked.
-    st.members.get_mut(&b.nid()).unwrap().info.wg_key = WgKey([1; 32]);
-    assert!(st.verify_members(None).is_err());
-    assert!(st.verify_members(Some(&checked)).is_err());
-}
+    let mut swapped = st.clone();
+    swapped.members.get_mut(&b.nid()).unwrap().info.wg_key = WgKey([1; 32]);
+    assert!(swapped.verify_members(None).is_err());
+    assert!(swapped.verify_members(Some(&st)).is_err());
 
-#[test]
-fn records_that_were_already_checked_are_skipped() {
-    let (a, b, c) = (Node::new(), Node::new(), Node::new());
-    let mut st = cluster(&a, &[&b, &c]);
+    // A record filed under the wrong node.
+    let mut misfiled = st.clone();
+    let m = misfiled.members.remove(&b.nid()).unwrap();
+    misfiled.members.insert(NodeId([1; 32]), m);
+    assert!(misfiled.verify_members(None).is_err());
+
     // A record with a bad signature counts as checked only if `checked`
     // holds the same record: only the caller can vouch for that state.
-    st.members.get_mut(&b.nid()).unwrap().info_sig = c.info().sig;
-    assert!(st.verify_members(None).is_err());
-    assert!(st.verify_members(Some(&st.clone())).is_ok());
+    let mut bad_sig = st.clone();
+    bad_sig.members.get_mut(&b.nid()).unwrap().info_sig = c.info().sig;
+    assert!(bad_sig.verify_members(None).is_err());
+    assert!(bad_sig.verify_members(Some(&bad_sig.clone())).is_ok());
     // A new or changed record is checked.
-    let mut without_b = st.clone();
+    let mut without_b = bad_sig.clone();
     without_b.members.remove(&b.nid());
-    assert!(st.verify_members(Some(&without_b)).is_err());
+    assert!(bad_sig.verify_members(Some(&without_b)).is_err());
 }
 
 #[test]
-fn members_update_only_themselves() {
+fn members_update_only_their_own_record_within_its_limits() {
     let (a, b) = (Node::new(), Node::new());
     let mut st = cluster(&a, &[&b]);
-    let out = st.apply(&a.cmd(st.cluster_id, 3000, Command::UpdateSelf { info: b.info() }));
-    assert_invalid_member(&out);
-    let signed = a.info_with(|i| i.relay = true);
-    assert_eq!(
-        st.apply(&a.cmd(st.cluster_id, 3100, Command::UpdateSelf { info: signed })),
-        Ok(Outcome::Updated)
-    );
-    assert!(st.members[&a.nid()].info.relay);
-}
-
-#[test]
-fn member_records_have_size_limits() {
-    let (a, b) = (Node::new(), Node::new());
-    let mut st = genesis(&a);
-    let update = |st: &mut ClusterState, at, change: &dyn Fn(&mut MemberInfo)| {
-        let info = a.info_with(change);
-        st.apply(&a.cmd(st.cluster_id, at, Command::UpdateSelf { info }))
-    };
-
-    assert!(update(&mut st, 3000, &|i| i.name = "n".repeat(MAX_NAME_LEN)).is_ok());
-    assert_invalid_member(&update(&mut st, 3001, &|i| {
-        i.name = "n".repeat(MAX_NAME_LEN + 1)
-    }));
     let addrs = |n: usize| -> Vec<SocketAddr> {
         (0..n)
             .map(|i| SocketAddr::from(([10, 0, 0, i as u8], 51821)))
             .collect()
     };
-    assert!(
-        update(&mut st, 3002, &|i| i.control_addrs =
-            addrs(MAX_CONTROL_ADDRS))
-        .is_ok()
-    );
-    assert_invalid_member(&update(&mut st, 3003, &|i| {
-        i.control_addrs = addrs(MAX_CONTROL_ADDRS + 1)
-    }));
-
-    // Joining with a record that breaks them is refused too.
-    invite(&mut st, &a, 4000, [1; 32]);
-    let out = st.apply(&a.cmd(
-        st.cluster_id,
-        4100,
-        Command::RedeemInvite {
-            secret: [1; 32],
-            joiner: b.info_with(|i| i.name = "n".repeat(MAX_NAME_LEN + 1)),
-        },
-    ));
-    assert_invalid_member(&out);
+    // Each record a sends as its own, and whether it is taken.
+    let records = [
+        ("another member's record", b.info(), false),
+        (
+            "another WireGuard key: it is fixed for life",
+            a.info_with(|i| i.wg_key = WgKey([42; 32])),
+            false,
+        ),
+        (
+            "the longest name",
+            a.info_with(|i| i.name = "n".repeat(MAX_NAME_LEN)),
+            true,
+        ),
+        (
+            "a name that is too long",
+            a.info_with(|i| i.name = "n".repeat(MAX_NAME_LEN + 1)),
+            false,
+        ),
+        (
+            "the most control addresses",
+            a.info_with(|i| i.control_addrs = addrs(MAX_CONTROL_ADDRS)),
+            true,
+        ),
+        (
+            "too many control addresses",
+            a.info_with(|i| i.control_addrs = addrs(MAX_CONTROL_ADDRS + 1)),
+            false,
+        ),
+        ("a new relay flag", a.info_with(|i| i.relay = true), true),
+    ];
+    for (at, (what, info, taken)) in (3000..).zip(records) {
+        let out = st.apply(&a.cmd(st.cluster_id, at, Command::UpdateSelf { info }));
+        if taken {
+            assert_eq!(out, Ok(Outcome::Updated), "{what}");
+        } else {
+            assert!(
+                matches!(out, Err(CommandError::InvalidMember(_))),
+                "{what}: {out:?}"
+            );
+        }
+    }
+    assert!(st.members[&a.nid()].info.relay);
 }
 
 /// A cluster of `a` plus `others`, all admitted without approvals.
@@ -606,11 +566,16 @@ fn every_setting_key_parses_and_shows_its_value() {
 fn settings_are_validated() {
     let (a, b) = (Node::new(), Node::new());
     let mut st = cluster(&a, &[&b]);
-    for v in [0, 8, 9] {
-        let out = set(&mut st, &a, 2000 + v as u64, SettingChange::Acceptors(v));
+    let invalid = [0, 8, 9]
+        .map(SettingChange::Acceptors)
+        .into_iter()
+        // More approvals than the other members could give.
+        .chain([SettingChange::ApprovalsRequired(2)]);
+    for (at, change) in (2000..).zip(invalid) {
+        let out = set(&mut st, &a, at, change.clone());
         assert!(
             matches!(out, Err(CommandError::InvalidSetting(_))),
-            "{v}: {out:?}"
+            "{change:?}: {out:?}"
         );
     }
     assert_eq!(
@@ -618,41 +583,6 @@ fn settings_are_validated() {
         Ok(Outcome::SettingChanged)
     );
     assert_eq!(st.settings().unwrap().acceptors, 3);
-}
-
-#[test]
-fn the_wireguard_key_is_fixed_for_life() {
-    let (a, b) = (Node::new(), Node::new());
-    let mut st = cluster(&a, &[&b]);
-    let info = a.info_with(|i| i.wg_key = WgKey([42; 32]));
-    let out = st.apply(&a.cmd(st.cluster_id, 2000, Command::UpdateSelf { info }));
-    assert_invalid_member(&out);
-}
-
-#[test]
-fn a_full_range_refuses_joins() {
-    let (a, b, c) = (Node::new(), Node::new(), Node::new());
-    let mut st = ClusterState::default();
-    st.apply(&a.cmd(
-        st.cluster_id,
-        1000,
-        genesis_cmd(0, "100.64.7.0/30", a.info()),
-    ))
-    .unwrap();
-    invite(&mut st, &a, 2000, [1; 32]);
-    redeem(&mut st, &a, &b, 2100, [1; 32]).unwrap();
-    invite(&mut st, &a, 2200, [2; 32]);
-    let out = redeem(&mut st, &a, &c, 2300, [2; 32]);
-    assert!(matches!(out, Err(CommandError::RangeFull(_))), "{out:?}");
-}
-
-#[test]
-fn a_record_filed_under_the_wrong_node_is_detected() {
-    let (a, b) = (Node::new(), Node::new());
-    let mut st = cluster(&a, &[&b]);
-    let m = st.members.remove(&b.nid()).unwrap();
-    st.members.insert(NodeId([1; 32]), m);
-    assert!(st.verify_members(None).is_err());
 }
 
 #[test]
@@ -888,32 +818,6 @@ fn stepped(base: &ClusterState, req: Option<Request>) -> ClusterState {
 }
 
 #[test]
-fn a_recorded_step_checks_out() {
-    let (a, b) = (Node::new(), Node::new());
-    let base = cluster(&a, &[&b]);
-    let latest = base.now_ms + 30_000;
-    let next = stepped(
-        &base,
-        Some(a.cmd(base.cluster_id, base.now_ms + 5, create_invite([7; 32]))),
-    );
-    assert_eq!(base.check_step(&next, latest), Ok(()));
-    // A refused command is a valid step too.
-    let refused = stepped(
-        &base,
-        Some(b.cmd(
-            base.cluster_id,
-            base.now_ms + 5,
-            Command::ProposeRemove {
-                target: NodeId([9; 32]),
-            },
-        )),
-    );
-    assert_eq!(base.check_step(&refused, latest), Ok(()));
-    // So is a step with no command, which leaves the rest as it was.
-    assert_eq!(base.check_step(&stepped(&base, None), latest), Ok(()));
-}
-
-#[test]
 fn a_state_is_rebuilt_from_the_state_before_and_its_step() {
     let (a, b) = (Node::new(), Node::new());
     let base = cluster(&a, &[&b]);
@@ -946,11 +850,24 @@ fn a_state_is_rebuilt_from_the_state_before_and_its_step() {
 }
 
 #[test]
-fn a_made_up_step_is_refused() {
+fn only_a_recorded_step_from_the_state_checks_out() {
     let (a, b) = (Node::new(), Node::new());
     let base = cluster(&a, &[&b]);
     let latest = base.now_ms + 30_000;
     let invite = |at| Some(a.cmd(base.cluster_id, at, create_invite([7; 32])));
+
+    // A command, a refused command, or no command, which leaves the rest as
+    // it was.
+    let refused = b.cmd(
+        base.cluster_id,
+        base.now_ms + 5,
+        Command::ProposeRemove {
+            target: NodeId([9; 32]),
+        },
+    );
+    for req in [invite(base.now_ms + 5), Some(refused), None] {
+        assert_eq!(base.check_step(&stepped(&base, req), latest), Ok(()));
+    }
 
     let mut missing = base.clone();
     missing.now_ms += 1;
@@ -1029,11 +946,16 @@ const DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// A cluster founded by `a` that may have at most `max` members.
 fn genesis_with_limit(a: &Node, max: u16) -> (ClusterState, Response) {
-    let mut st = ClusterState::default();
     let settings = Settings {
         max_members: max,
         ..Settings::new("100.64.7.0/24".parse().unwrap())
     };
+    genesis_with(a, settings)
+}
+
+/// A cluster founded by `a` with `settings`.
+fn genesis_with(a: &Node, settings: Settings) -> (ClusterState, Response) {
+    let mut st = ClusterState::default();
     let out = st.apply(&a.cmd(
         None,
         1000,
@@ -1047,18 +969,29 @@ fn genesis_with_limit(a: &Node, max: u16) -> (ClusterState, Response) {
 }
 
 #[test]
-fn joins_past_the_most_members_are_refused() {
-    let (a, b, c) = (Node::new(), Node::new(), Node::new());
-    let (mut st, out) = genesis_with_limit(&a, 2);
-    out.unwrap();
-    invite(&mut st, &a, 1100, [1; 32]);
-    redeem(&mut st, &a, &b, 1200, [1; 32]).unwrap();
-    invite(&mut st, &a, 1300, [2; 32]);
-    assert_eq!(
-        redeem(&mut st, &a, &c, 1400, [2; 32]),
-        Err(CommandError::Full(2))
-    );
-    assert!(!st.is_member(&c.nid()));
+fn joins_past_the_range_or_the_most_members_are_refused() {
+    let range: ipnet::Ipv4Net = "100.64.7.0/30".parse().unwrap();
+    // Each network has room for two members.
+    let limits = [
+        (Settings::new(range), CommandError::RangeFull(range)),
+        (
+            Settings {
+                max_members: 2,
+                ..Settings::new("100.64.7.0/24".parse().unwrap())
+            },
+            CommandError::Full(2),
+        ),
+    ];
+    for (settings, refusal) in limits {
+        let (a, b, c) = (Node::new(), Node::new(), Node::new());
+        let (mut st, out) = genesis_with(&a, settings);
+        out.unwrap();
+        invite(&mut st, &a, 1100, [1; 32]);
+        redeem(&mut st, &a, &b, 1200, [1; 32]).unwrap();
+        invite(&mut st, &a, 1300, [2; 32]);
+        assert_eq!(redeem(&mut st, &a, &c, 1400, [2; 32]), Err(refusal));
+        assert!(!st.is_member(&c.nid()));
+    }
 }
 
 #[test]
@@ -1146,30 +1079,9 @@ fn a_member_that_comes_back_has_its_key_in_its_record_only() {
 }
 
 #[test]
-fn a_member_record_holds_the_members_own_key() {
+fn a_joiner_needs_a_valid_record_of_its_own() {
     let (a, b) = (Node::new(), Node::new());
     let mut st = genesis(&a);
-    // A refused redemption burns its invite, so each try has its own.
-    let mut tries = 0u8;
-    let mut redeem_with = |st: &mut ClusterState, joiner: Signed<MemberInfo>| {
-        tries += 1;
-        let at = 1000 + 100 * u64::from(tries);
-        invite(st, &a, at, [tries; 32]);
-        st.apply(&a.cmd(
-            st.cluster_id,
-            at + 1,
-            Command::RedeemInvite {
-                secret: [tries; 32],
-                joiner,
-            },
-        ))
-    };
-    // Another node's key, signed by that node.
-    let other_key = a.info_with(|i| i.node_id = b.nid());
-    assert_invalid_member(&redeem_with(&mut st, other_key));
-    // Its own ID with another node's key.
-    let wrong_key = b.info_with(|i| i.key = a.id.public_key().clone());
-    assert_invalid_member(&redeem_with(&mut st, wrong_key));
     // Bytes that aren't how postcard writes the record, validly signed: the
     // state keeps the record decoded, so it couldn't check the signature
     // again.
@@ -1177,9 +1089,50 @@ fn a_member_record_holds_the_members_own_key() {
     body.push(0);
     let sig = b.id.sign(Domain::MemberInfo, &body);
     let padded = Signed::from_parts(b.nid(), body, sig);
-    assert_invalid_member(&redeem_with(&mut st, padded));
-    assert!(!st.is_member(&b.nid()));
+    let refused = [
+        (
+            "another node's key, signed by that node",
+            a.info_with(|i| i.node_id = b.nid()),
+        ),
+        (
+            "its own ID with another node's key",
+            b.info_with(|i| i.key = a.id.public_key().clone()),
+        ),
+        ("bytes that postcard doesn't write", padded),
+        (
+            "another member's WireGuard key",
+            b.info_with(|i| i.wg_key = WgKey(a.nid().0)),
+        ),
+        (
+            "a name that is too long",
+            b.info_with(|i| i.name = "n".repeat(MAX_NAME_LEN + 1)),
+        ),
+    ];
+    // A refused redemption burns its invite, so each try has its own.
+    let mut redeem_with = |tries: u8, joiner: Signed<MemberInfo>| {
+        let at = 1000 + 100 * u64::from(tries);
+        invite(&mut st, &a, at, [tries; 32]);
+        let out = st.apply(&a.cmd(
+            st.cluster_id,
+            at + 1,
+            Command::RedeemInvite {
+                secret: [tries; 32],
+                joiner,
+            },
+        ));
+        (out, st.is_member(&b.nid()))
+    };
+    for (tries, (what, joiner)) in (1..).zip(refused) {
+        let (out, joined) = redeem_with(tries, joiner);
+        assert!(
+            matches!(out, Err(CommandError::InvalidMember(_))),
+            "{what}: {out:?}"
+        );
+        assert!(!joined, "{what}");
+    }
     // The record as it should be.
-    redeem_with(&mut st, b.info()).unwrap();
+    let (out, joined) = redeem_with(99, b.info());
+    assert!(matches!(out, Ok(Outcome::Joined { .. })), "{out:?}");
+    assert!(joined);
     assert!(st.verify_members(None).is_ok());
 }

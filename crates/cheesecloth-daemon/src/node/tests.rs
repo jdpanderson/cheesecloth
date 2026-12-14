@@ -244,25 +244,7 @@ async fn requests_are_dispatched_by_service() {
         PunchReply::Refused(_)
     ));
     assert!(n.handle_join(p, vec![0xff]).await.is_err());
-
-    // Any member may fetch the agreed state, with its proof.
-    let fetch = FetchRequest {
-        from_config: 0,
-        held: [0; 32],
-    };
-    let bytes = n
-        .handle(p, svc::Fetch::ID, postcard::to_stdvec(&fetch).unwrap())
-        .await
-        .unwrap();
-    let wire: crate::node::proof::Proven<WireState> = postcard::from_bytes(&bytes).unwrap();
-    let agreed = n.agreed();
-    let proven = Decoder {
-        reference: agreed.state(),
-    }
-    .proven(wire)
-    .unwrap();
-    assert_eq!(proven.chosen, *agreed);
-    assert!(proven.cert.proves(&proven.chosen));
+    // Fetches are tested in `a_fetch_gets_the_steps_the_fetching_node_lacks`.
 
     // A CASPaxos request must come from the node its ballot names.
     let e = n
@@ -403,10 +385,14 @@ async fn a_fetch_gets_the_steps_the_fetching_node_lacks() {
     let decoder = Decoder {
         reference: first.state(),
     };
-    assert_eq!(decoder.proven(wire).unwrap().chosen, *n.agreed());
+    // The agreed state, with its proof.
+    let proven = decoder.proven(wire).unwrap();
+    assert_eq!(proven.chosen, *n.agreed());
+    assert!(proven.cert.proves(&proven.chosen));
     // From a state the node knows no steps from: the whole state.
     let wire = fetch([9; 32]).await;
     assert!(matches!(&wire.chosen.value.value, WireState::Full(_)));
+    assert_eq!(decoder.proven(wire).unwrap().chosen, *n.agreed());
 }
 
 #[tokio::test]
@@ -945,14 +931,28 @@ async fn a_lone_node_with_a_public_address_counts_as_public() {
     assert!(n.facts.lock().public);
 }
 
+/// Until a member outside our network can dial us back, a node keeps the
+/// relay role its member record gives, as after a restart.
 #[tokio::test]
-async fn nobody_to_confirm_means_not_public_yet() {
-    let h = harness_with(RelayMode::Auto, &[false], advertise).await;
-    // The only other member isn't connected, so it can't dial us back.
-    h.node.maybe_probe().await.unwrap();
-    let f = h.node.facts.lock();
-    assert!(!f.public && !f.relay);
-    assert!(f.wg_public.is_empty());
+async fn without_a_check_the_member_record_keeps_the_relay_role() {
+    // The record's mode (`Always` records a relay), and whether the node
+    // is then public and relays.
+    for (record, public) in [(RelayMode::Auto, false), (RelayMode::Always, true)] {
+        let h = harness_with(record, &[false], |o| {
+            o.relay = RelayMode::Auto;
+            advertise(o);
+        })
+        .await;
+        // The only other member isn't connected, so it can't dial us back.
+        h.node.maybe_probe().await.unwrap();
+        h.node.refresh_facts();
+        {
+            let f = h.node.facts.lock();
+            assert_eq!((f.public, f.relay), (public, public), "{record:?}");
+            assert_eq!(f.wg_public.is_empty(), !public, "{record:?}");
+        }
+        assert_eq!(h.node.my_info().relay, public, "{record:?}");
+    }
 }
 
 #[tokio::test]
@@ -1011,26 +1011,6 @@ async fn an_unchecked_reachability_is_a_warning() {
     assert!(!h.node.facts.lock().only_local_vias);
     h.node.facts.lock().only_local_vias = true;
     assert!(h.node.warnings().iter().any(|w| w == warning));
-}
-
-#[tokio::test]
-async fn a_restarted_relay_stays_one_until_checked() {
-    // Our member record says relay (as `Always` would publish); we now run
-    // in `Auto`, like a public node restarting.
-    let h = harness_with(RelayMode::Always, &[false], |o| {
-        o.relay = RelayMode::Auto;
-        advertise(o);
-    })
-    .await;
-    // Nobody is connected yet to dial us back: no result, so still a relay.
-    h.node.maybe_probe().await.unwrap();
-    h.node.refresh_facts();
-    {
-        let f = h.node.facts.lock();
-        assert!(f.public && f.relay);
-        assert!(!f.wg_public.is_empty());
-    }
-    assert!(h.node.my_info().relay);
 }
 
 #[tokio::test]
@@ -1397,18 +1377,15 @@ async fn close_without_learning(n: &super::Node) {
 }
 
 #[tokio::test]
-async fn a_change_that_finds_nothing_to_do_after_an_unlearned_change_succeeds() {
+async fn a_change_after_an_unlearned_change_succeeds() {
     let h = harness(RelayMode::Never, &[]).await;
+    // One that finds nothing to do.
     close_without_learning(&h.node).await;
     h.node
         .propose_change(|_| (pnyx::Change::Keep, ()))
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn a_change_after_an_unlearned_change_succeeds() {
-    let h = harness(RelayMode::Never, &[]).await;
+    // One that changes the state.
     close_without_learning(&h.node).await;
     h.node
         .submit(create_invite(invite_id(&[7; 32])))
@@ -1551,40 +1528,32 @@ fn five_acceptors(h: &crate::testing::Harness) -> super::Agreed {
     v
 }
 
+/// With five acceptors and only this node present, nothing that needs a
+/// quorum of the current or the new set goes ahead.
 #[tokio::test]
-async fn removing_an_acceptor_is_refused_without_a_present_majority() {
+async fn changes_wait_for_a_present_majority() {
     let h = harness(RelayMode::Never, &[false; 4]).await;
+    let n = &h.node;
     let agreed = five_acceptors(&h);
     // Removing peer 0 leaves four members, so three acceptors: this node
     // and two peers that aren't present.
     let mut next = agreed.value.clone();
     next.members.remove(&h.peers[0].id());
-    let e = h.node.change_to(&agreed, next).unwrap_err();
+    let e = n.change_to(&agreed, next).unwrap_err();
     assert_eq!(e, Refused::NoPresentMajority);
-}
-
-#[tokio::test]
-async fn giving_up_the_role_is_refused_without_a_present_majority() {
-    let h = harness(RelayMode::Never, &[false; 4]).await;
-    let agreed = five_acceptors(&h);
     // Without this node: four members, three acceptors, none present.
-    let (change, result) = h.node.give_up_round(&agreed);
+    let (change, result) = n.give_up_round(&agreed);
     assert_eq!(change, pnyx::Change::Keep);
     assert_eq!(result, Err(Refused::NoPresentMajority));
-}
 
-#[tokio::test]
-async fn the_acceptors_check_waits_for_a_present_majority() {
-    let h = harness(RelayMode::Never, &[false; 4]).await;
-    let n = &h.node;
-    // Five acceptors, but the setting is three: the check would shrink the
-    // set to this node and two peers that aren't present.
+    // Once the five are agreed, the check would shrink the set to the
+    // setting, three: this node and two peers that aren't present.
     let mut chosen = (*n.agreed()).clone();
     chosen.value.next = Some(
         chosen
             .value
             .config
-            .successor(five_acceptors(&h).config.acceptors, false),
+            .successor(agreed.config.acceptors.clone(), false),
     );
     chosen.value.version += 1;
     h.learn(chosen).await.unwrap();
@@ -1595,22 +1564,7 @@ async fn the_acceptors_check_waits_for_a_present_majority() {
     );
     // Nothing was proposed.
     assert_eq!(n.agreed().value.acceptors().len(), 5);
-}
-
-#[tokio::test]
-async fn a_change_is_refused_at_once_without_a_present_quorum() {
-    let h = harness(RelayMode::Never, &[false; 4]).await;
-    let n = &h.node;
-    // Five acceptors, and only this node is present.
-    let mut chosen = (*n.agreed()).clone();
-    chosen.value.next = Some(
-        chosen
-            .value
-            .config
-            .successor(five_acceptors(&h).config.acceptors, false),
-    );
-    chosen.value.version += 1;
-    h.learn(chosen).await.unwrap();
+    // A change is refused at once.
     let version = n.agreed().value.version;
     let e = within(n.submit(create_invite(invite_id(&[7; 32]))))
         .await

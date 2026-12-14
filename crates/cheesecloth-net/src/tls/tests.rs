@@ -104,18 +104,43 @@ fn try_send(from: &mut Connection, to: &mut Connection) -> Result<(), rustls::Er
     Ok(())
 }
 
+/// Nodes agree on hybrid post-quantum key exchange, and with nodes of older
+/// releases on X25519. A new client also sends an X25519 share, so there is
+/// no extra round trip.
 #[test]
-fn nodes_agree_on_hybrid_post_quantum_key_exchange() {
+fn nodes_agree_on_the_best_key_exchange_both_have() {
     let (a, b) = (
         Arc::new(Identity::generate()),
         Arc::new(Identity::generate()),
     );
-    let client = tls_client_config(&a, b.node_id(), provider()).unwrap();
-    let server = tls_server_config(&b, provider()).unwrap();
-    assert_eq!(
-        handshake(client, server),
-        (NamedGroup::X25519MLKEM768, HandshakeKind::Full)
-    );
+    for (what, client, server, group) in [
+        (
+            "new nodes",
+            provider(),
+            provider(),
+            NamedGroup::X25519MLKEM768,
+        ),
+        (
+            "a new node calls an older one",
+            provider(),
+            older_release(),
+            NamedGroup::X25519,
+        ),
+        (
+            "an older node calls a new one",
+            older_release(),
+            provider(),
+            NamedGroup::X25519,
+        ),
+    ] {
+        let client = tls_client_config(&a, b.node_id(), client).unwrap();
+        let server = tls_server_config(&b, server).unwrap();
+        assert_eq!(
+            handshake(client, server),
+            (group, HandshakeKind::Full),
+            "{what}"
+        );
+    }
 }
 
 #[test]
@@ -133,27 +158,4 @@ fn a_client_refuses_a_server_with_another_key() {
     try_send(&mut client, &mut server).unwrap();
     let e = try_send(&mut server, &mut client).unwrap_err();
     assert!(e.to_string().contains("unexpected key"), "{e}");
-}
-
-#[test]
-fn nodes_of_older_releases_connect_with_x25519() {
-    let (a, b) = (
-        Arc::new(Identity::generate()),
-        Arc::new(Identity::generate()),
-    );
-    // A new node calls an older one. The client also sent an X25519 share,
-    // so there is no extra round trip.
-    let client = tls_client_config(&a, b.node_id(), provider()).unwrap();
-    let server = tls_server_config(&b, older_release()).unwrap();
-    assert_eq!(
-        handshake(client, server),
-        (NamedGroup::X25519, HandshakeKind::Full)
-    );
-    // An older node calls a new one.
-    let client = tls_client_config(&a, b.node_id(), older_release()).unwrap();
-    let server = tls_server_config(&b, provider()).unwrap();
-    assert_eq!(
-        handshake(client, server),
-        (NamedGroup::X25519, HandshakeKind::Full)
-    );
 }

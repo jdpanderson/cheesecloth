@@ -41,7 +41,7 @@ fn encoder<'a>(reference: &ClusterState, log: &'a Mutex<StepLog>) -> Encoder<'a>
 }
 
 #[test]
-fn the_log_gives_the_steps_between_two_states() {
+fn the_log_gives_the_steps_it_holds_between_two_states() {
     let s = states(3);
     let log = log_of(&s).into_inner();
     let last = s[3].step.as_ref().unwrap();
@@ -58,10 +58,8 @@ fn the_log_gives_the_steps_between_two_states() {
     assert_eq!(log.chain(&s[2].hash(), middle, all), None);
     // Not past the size limit.
     assert_eq!(log.chain(&s[0].hash(), last, 10), None);
-}
 
-#[test]
-fn the_log_keeps_only_steps_that_follow_on() {
+    // It keeps only steps that follow on.
     let s = states(3);
     let mut log = log_of(&s[..3]).into_inner();
     // The opening of a configuration is the same state: nothing changes.
@@ -81,10 +79,8 @@ fn the_log_keeps_only_steps_that_follow_on() {
     // A state with no step leaves nothing to give.
     log.record(&s[3].hash(), &[1; 32], None);
     assert_eq!(log.chain(&s[2].hash(), last, usize::MAX), None);
-}
 
-#[test]
-fn the_log_keeps_the_latest_steps() {
+    // It keeps the latest steps.
     let s = states(MAX_STEPS + 2);
     let log = log_of(&s).into_inner();
     let last = s.last().unwrap().step.as_ref().unwrap();
@@ -94,7 +90,7 @@ fn the_log_keeps_the_latest_steps() {
 }
 
 #[test]
-fn a_state_is_sent_as_the_steps_from_the_reference_state() {
+fn a_state_is_sent_and_taken_only_as_the_steps_from_the_reference_state() {
     let s = states(3);
     let log = log_of(&s);
     let decoder = Decoder { reference: &s[1] };
@@ -124,10 +120,9 @@ fn a_state_is_sent_as_the_steps_from_the_reference_state() {
         encoder(&s[1], &empty).state(&s[3], &s[3].hash()),
         WireState::Full(_)
     ));
-}
 
-#[test]
-fn steps_that_are_not_from_the_reference_state_are_refused() {
+    // Steps that are not from the reference state are refused, as are too
+    // many steps.
     let s = states(MAX_STEPS + 1);
     let decoder = Decoder { reference: &s[0] };
     let e = decoder

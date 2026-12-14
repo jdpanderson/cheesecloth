@@ -41,21 +41,16 @@ async fn a_queued_invite_cannot_write_after_leave_and_reinitialization() {
 }
 
 #[tokio::test]
-async fn a_node_without_acceptor_state_does_not_start_and_creates_none() {
+async fn a_node_does_not_start_on_state_it_cannot_use() {
     let h = testing::harness(RelayMode::Never, &[]).await;
     let files = &h.node.files;
-    pnyx::store::remove(&files.acceptor()).unwrap();
-    let e = format!("{:#}", h.restart(None).err().expect("there is no state"));
-    assert!(e.contains("older version of cheesecloth"), "{e}");
-    assert!(!testing::has_acceptor(files));
-}
-
-#[tokio::test]
-async fn an_unreadable_acceptor_state_is_explained() {
-    let h = testing::harness(RelayMode::Never, &[]).await;
-    // As if written by an older version, in another format.
+    // A cluster header from another membership.
+    let e = h.restart(Some(ClusterId([9; 32]))).err().unwrap();
+    assert!(e.to_string().contains("does not match"), "{e:#}");
+    // An acceptor state in another format, as if written by an older
+    // version.
     for file in ["acceptor.0", "acceptor.1"] {
-        std::fs::write(h.node.files.dir.join(file), [0xff; 40]).unwrap();
+        std::fs::write(files.dir.join(file), [0xff; 40]).unwrap();
     }
     let e = format!(
         "{:#}",
@@ -63,6 +58,11 @@ async fn an_unreadable_acceptor_state_is_explained() {
     );
     assert!(e.contains("older version of cheesecloth"), "{e}");
     assert!(e.contains("delete cluster.json, acceptor.*"), "{e}");
+    // No acceptor state at all: none is created.
+    pnyx::store::remove(&files.acceptor()).unwrap();
+    let e = format!("{:#}", h.restart(None).err().expect("there is no state"));
+    assert!(e.contains("older version of cheesecloth"), "{e}");
+    assert!(!testing::has_acceptor(files));
 }
 
 #[tokio::test]
@@ -78,13 +78,6 @@ async fn departed_nodes_and_stopped_daemons_release_their_owners() {
     daemon.shutdown().await;
     drop(daemon);
     assert!(weak.upgrade().is_none());
-}
-
-#[tokio::test]
-async fn startup_rejects_a_cluster_header_from_another_membership() {
-    let h = testing::harness(RelayMode::Never, &[]).await;
-    let result = h.restart(Some(ClusterId([9; 32])));
-    assert!(result.err().unwrap().to_string().contains("does not match"));
 }
 
 #[tokio::test]
