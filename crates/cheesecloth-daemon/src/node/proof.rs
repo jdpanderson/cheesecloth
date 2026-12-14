@@ -311,10 +311,16 @@ impl Trusted {
         *self.0.keys().next_back().expect("never empty")
     }
 
+    /// The trusted acceptor set of configuration `number`, if this node
+    /// knows it.
+    pub fn set(&self, number: u64) -> Option<&Config<NodeId>> {
+        self.0.get(&number)
+    }
+
     /// Checks `cert` against the trusted set of its configuration.
     pub fn check(&self, cert: &Certificate, keys: Keys<'_>) -> Result<()> {
         let number = cert.header.config.number;
-        let Some(set) = self.0.get(&number) else {
+        let Some(set) = self.set(number) else {
             bail!(
                 "this node can't check configuration {number} yet: it knows the acceptors \
                  up to configuration {}",

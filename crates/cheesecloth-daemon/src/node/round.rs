@@ -316,10 +316,15 @@ impl<'a> Acceptors<'a> {
     /// Cache quorum checks per complete context. Any changed signature
     /// invalidates the cached result, including replacement of an existing vote.
     ///
-    /// The acceptors' keys come from the value the share is about, which is
-    /// added first (see `add_value`), and from this node's state.
+    /// Evidence is complete only with a quorum of the acceptor set this node
+    /// trusts for its configuration (see `Trusted`). The configuration in
+    /// the certificate proves nothing by itself: one acceptor could name
+    /// itself the only acceptor. The acceptors' keys come from the value the
+    /// share is about, which is added first (see `add_value`), and from this
+    /// node's state.
     fn add_share(&self, share: Certificate) {
         let learned = self.node.learned();
+        let trusted = self.node.trusted();
         let mut guard = self.collected.lock();
         let c = &mut *guard;
         let states: Vec<&ClusterState> = c
@@ -333,9 +338,7 @@ impl<'a> Acceptors<'a> {
         let key = (share.header.clone(), share.ballot.clone(), share.verified);
         match c.shares.entry(key) {
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let complete = share
-                    .check_config(&share.header.config, false, keys)
-                    .is_ok();
+                let complete = trusted.check(&share, keys).is_ok();
                 entry.insert(Evidence {
                     cert: share,
                     complete,
@@ -349,10 +352,7 @@ impl<'a> Acceptors<'a> {
                     .any(|(signer, sig)| e.cert.sigs.get(signer) != Some(sig));
                 if changed {
                     e.cert.sigs.extend(share.sigs);
-                    e.complete = e
-                        .cert
-                        .check_config(&e.cert.header.config, false, keys)
-                        .is_ok();
+                    e.complete = trusted.check(&e.cert, keys).is_ok();
                 }
             }
         }
@@ -536,6 +536,145 @@ impl From<&'static str> for TransportError {
     }
 }
 
+impl Acceptors<'_> {
+    /// Checks acceptor `to`'s answer to `req`, and keeps its evidence for
+    /// the round. `learned` is what this node held when it sent `req`.
+    async fn take_answer(
+        &self,
+        to: &NodeId,
+        req: &Request<NodeId, ClusterState>,
+        learned: &super::Learned,
+        answer: PaxosAnswer,
+    ) -> Result<Reply<NodeId, ClusterState>, TransportError> {
+        let (config, ballot) = round_of(req);
+        // `to` is an acceptor of this node's state, or of the value, if it was
+        // made an acceptor since.
+        let mut states = vec![learned.chosen.state()];
+        if let Request::Accept { value, .. } = req {
+            states.push(&value.value);
+        }
+        check_feedback(config, &ballot, &answer.reply)?;
+        let mut checked_promise = None;
+        if let Reply::Promise {
+            config: c,
+            ballot: b,
+            accepted,
+        } = &answer.reply
+        {
+            let signed = answer.promise.ok_or("unsigned promise")?;
+            let key = Keys(&states)
+                .get(to)
+                .ok_or("a promise by an acceptor whose key is unknown")?;
+            let p = signed
+                .open(Domain::Promise, key)
+                .context("checking the signed promise")?;
+            if signed.signer != *to
+                || p.cluster != self.node.cluster_id
+                || p.config != config
+                || p.ballot != ballot
+                || *c != config
+                || *b != ballot
+            {
+                return Err("promise mismatch".into());
+            }
+            match (accepted, &p.accepted) {
+                (None, None) => {}
+                (Some((ab, Some(v))), Some(cert))
+                    if *ab == cert.ballot && cert.header == Header::of(self.node.cluster_id, v) =>
+                {
+                    // A value accepted in this round's configuration, with a
+                    // quorum of the acceptors this node trusts for it. The
+                    // value's own configuration proves nothing by itself.
+                    let trusted = self.node.trusted();
+                    let set = trusted
+                        .set(config)
+                        .ok_or("a promise for a configuration this node can't check")?;
+                    let with_value: Vec<&ClusterState> = [&v.value]
+                        .into_iter()
+                        .chain(states.iter().copied())
+                        .collect();
+                    cert.check_config(set, cert.verified, Keys(&with_value))
+                        .context("checking the promised value's proof")?;
+                    self.add_value(cert.header.clone(), v);
+                }
+                _ => return Err("accepted body does not match signed promise".into()),
+            }
+            checked_promise = Some(signed);
+        }
+        if let Some(share) = answer.share {
+            if share.verified || share.sigs.keys().any(|a| a != to) {
+                return Err("invalid acceptance share".into());
+            }
+            let matches = match &answer.reply {
+                Reply::Accepted { config, ballot } => match &req {
+                    Request::Accept { value, .. } => {
+                        share.header == Header::of(self.node.cluster_id, value)
+                            && share.header.config.number == *config
+                            && share.ballot == *ballot
+                    }
+                    _ => false,
+                },
+                Reply::Promise {
+                    accepted: Some((b, Some(v))),
+                    ..
+                } => share.header == Header::of(self.node.cluster_id, v) && share.ballot == *b,
+                _ => false,
+            };
+            if !matches {
+                return Err("acceptance share mismatch".into());
+            }
+            share.check_signer(to, Keys(&states))?;
+            self.add_share(share);
+        } else if matches!(
+            answer.reply,
+            Reply::Accepted { .. }
+                | Reply::Promise {
+                    accepted: Some(_),
+                    ..
+                }
+        ) {
+            return Err("unsigned acceptance".into());
+        }
+        if let Reply::Stale { learned } = &answer.reply {
+            let (cert, transitions) = answer.stale_proof.ok_or("unproved stale answer")?;
+            // `learn` may ignore an already-known state. Its proof still
+            // needs checking before it can enter this round's evidence cache:
+            // as a voter checks a base, against the acceptor sets this node
+            // trusts and those the transitions lead to.
+            let held = self.node.learned();
+            let keys = [learned.state(), held.chosen.state()];
+            let mut trusted = self.node.trusted();
+            trusted
+                .follow_all(self.node.cluster_id, &transitions, Keys(&keys))
+                .context("checking a stale answer's transitions")?;
+            cert.check_proves(
+                self.node.cluster_id,
+                learned,
+                Trust::Sets(&trusted),
+                Some(held.chosen.state()),
+            )
+            .context("checking a stale answer's proof")?;
+            self.node
+                .learn(learned.clone(), cert.clone(), transitions)
+                .await?;
+            self.add_value(
+                Header::of(self.node.cluster_id, &learned.value),
+                &learned.value,
+            );
+            self.add_share(cert);
+        }
+        if let Some(signed) = checked_promise {
+            self.collected
+                .lock()
+                .promises
+                .entry((config, ballot))
+                .or_default()
+                .insert(*to, signed);
+        }
+        Ok(answer.reply)
+    }
+}
+
 impl Transport<NodeId, ClusterState> for Acceptors<'_> {
     type Error = TransportError;
     async fn call(
@@ -549,11 +688,7 @@ impl Transport<NodeId, ClusterState> for Acceptors<'_> {
         if let Request::Prepare { have, .. } = &mut req {
             *have = None;
         }
-        let (config, ballot) = match &req {
-            Request::Prepare { config, ballot, .. } | Request::Accept { config, ballot, .. } => {
-                (*config, ballot.clone())
-            }
-        };
+        let (config, _) = round_of(&req);
         // The states go as steps from this node's state (see `steps`).
         let learned = self.node.learned();
         let encoder = self.node.encoder(learned.cert.header.state);
@@ -604,125 +739,25 @@ impl Transport<NodeId, ClusterState> for Acceptors<'_> {
             reference: learned.chosen.state(),
         };
         let answer = held.paxos_answer(answer)?;
-        // `to` is an acceptor of this node's state, or of the value, if it was
-        // made an acceptor since.
-        let mut states = vec![learned.chosen.state()];
-        if let Request::Accept { value, .. } = &req {
-            states.push(&value.value);
-        }
         let phase = if matches!(req, Request::Prepare { .. }) {
             "prepare"
         } else {
             "accept"
         };
         debug!(to = %to.short(), phase, elapsed = ?started.elapsed(), "acceptor answered");
-        check_feedback(config, &ballot, &answer.reply)?;
-        let mut checked_promise = None;
-        if let Reply::Promise {
-            config: c,
-            ballot: b,
-            accepted,
-        } = &answer.reply
-        {
-            let signed = answer.promise.ok_or("unsigned promise")?;
-            let key = Keys(&states)
-                .get(to)
-                .ok_or("a promise by an acceptor whose key is unknown")?;
-            let p = signed
-                .open(Domain::Promise, key)
-                .context("checking the signed promise")?;
-            if signed.signer != *to
-                || p.cluster != self.node.cluster_id
-                || p.config != config
-                || p.ballot != ballot
-                || *c != config
-                || *b != ballot
-            {
-                return Err("promise mismatch".into());
-            }
-            match (accepted, &p.accepted) {
-                (None, None) => {}
-                (Some((ab, Some(v))), Some(cert))
-                    if *ab == cert.ballot && cert.header == Header::of(self.node.cluster_id, v) =>
-                {
-                    let with_value: Vec<&ClusterState> = [&v.value]
-                        .into_iter()
-                        .chain(states.iter().copied())
-                        .collect();
-                    cert.check_config(&v.config, cert.verified, Keys(&with_value))?;
-                    self.add_value(cert.header.clone(), v);
-                }
-                _ => return Err("accepted body does not match signed promise".into()),
-            }
-            checked_promise = Some(signed);
-        }
-        if let Some(share) = answer.share {
-            if share.verified || share.sigs.keys().any(|a| a != to) {
-                return Err("invalid acceptance share".into());
-            }
-            let matches = match &answer.reply {
-                Reply::Accepted { config, ballot } => match &req {
-                    Request::Accept { value, .. } => {
-                        share.header == Header::of(self.node.cluster_id, value)
-                            && share.header.config.number == *config
-                            && share.ballot == *ballot
-                    }
-                    _ => false,
-                },
-                Reply::Promise {
-                    accepted: Some((b, Some(v))),
-                    ..
-                } => share.header == Header::of(self.node.cluster_id, v) && share.ballot == *b,
-                _ => false,
-            };
-            if !matches {
-                return Err("acceptance share mismatch".into());
-            }
-            share.check_signer(to, Keys(&states))?;
-            self.add_share(share);
-        } else if matches!(
-            answer.reply,
-            Reply::Accepted { .. }
-                | Reply::Promise {
-                    accepted: Some(_),
-                    ..
-                }
-        ) {
-            return Err("unsigned acceptance".into());
-        }
-        if let Reply::Stale { learned } = &answer.reply {
-            let (cert, transitions) = answer.stale_proof.ok_or("unproved stale answer")?;
-            // `learn` may ignore an already-known state. Its proof still
-            // needs checking before it can enter this round's evidence cache.
-            let held = self.node.learned();
-            cert.check_proves(
-                self.node.cluster_id,
-                learned,
-                Trust::SelfCertified,
-                Some(held.chosen.state()),
-            )
-            .context("checking a stale answer's proof")?;
-            self.node
-                .learn(learned.clone(), cert.clone(), transitions)
-                .await?;
-            self.add_value(
-                Header::of(self.node.cluster_id, &learned.value),
-                &learned.value,
-            );
-            self.add_share(cert);
-        }
-        if let Some(signed) = checked_promise {
-            self.collected
-                .lock()
-                .promises
-                .entry((config, ballot))
-                .or_default()
-                .insert(*to, signed);
-        }
-        Ok(answer.reply)
+        self.take_answer(to, &req, &learned, answer).await
     }
     fn learned(&self) -> Option<Chosen> {
         Some(self.record_agreed())
+    }
+}
+
+/// The configuration number and ballot of `req`.
+fn round_of(req: &Request<NodeId, ClusterState>) -> (u64, Ballot<NodeId>) {
+    match req {
+        Request::Prepare { config, ballot, .. } | Request::Accept { config, ballot, .. } => {
+            (*config, ballot.clone())
+        }
     }
 }
 

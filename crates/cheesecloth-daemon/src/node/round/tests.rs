@@ -381,3 +381,118 @@ fn a_restart_preserves_endorsements_and_accepted_proofs() {
         Some(&value)
     );
 }
+
+/// Makes `m`, a member but not an acceptor, and has the node learn a state
+/// with it. Returns `m`, and a value of configuration 0 that is older than
+/// that state, in which `m` names itself the only acceptor and closes the
+/// configuration, with `m`'s acceptance of it. The node's own acceptor is
+/// the only real acceptor of configuration 0.
+async fn forged_closing(h: &crate::testing::Harness) -> (Identity, Agreed, Certificate) {
+    let n = &h.node;
+    let m = Identity::generate();
+    let mut record =
+        crate::testing::member_record(m.node_id(), cheesecloth_core::state::Permissions::ALL);
+    record.info = crate::testing::member_info(&m, "m");
+    record.info_sig = m.seal(Domain::MemberInfo, &record.info).sig;
+    let mut newer = (*n.agreed()).clone();
+    newer.value.value.members.insert(m.node_id(), record);
+    newer.value.version += 2;
+    h.learn(newer.clone()).await.unwrap();
+    let mut forged = newer.value;
+    forged.version -= 1;
+    forged.config.acceptors = BTreeSet::from([m.node_id()]);
+    forged.next = Some(
+        forged
+            .config
+            .successor(BTreeSet::from([m.node_id()]), false),
+    );
+    let header = Header::of(n.cluster_id, &forged);
+    let cert = Certificate::sign(&m, header, ballot(1, m.node_id()));
+    (m, forged, cert)
+}
+
+#[tokio::test]
+async fn evidence_counts_only_with_the_acceptors_this_node_trusts() {
+    let h = crate::testing::harness(crate::RelayMode::Never, &[]).await;
+    let (_, forged, cert) = forged_closing(&h).await;
+    let transport = Acceptors::new(&h.node);
+    let header = cert.header.clone();
+    transport.add_value(header.clone(), &forged);
+    transport.add_share(cert);
+    // A verification that carried it would fail at every voter.
+    assert!(transport.transitions().is_empty());
+    assert!(transport.base(0, Some(&header)).is_none());
+    assert!(transport.base(1, None).is_none());
+}
+
+#[tokio::test]
+async fn a_stale_answer_needs_a_proof_from_the_acceptors_this_node_trusts() {
+    let h = crate::testing::harness(crate::RelayMode::Never, &[]).await;
+    let n = &h.node;
+    let (m, forged, cert) = forged_closing(&h).await;
+    let transport = Acceptors::new(n);
+    let prepare = Request::Prepare {
+        config: 0,
+        ballot: ballot(2, n.me),
+        have: None,
+    };
+    let answer = PaxosAnswer {
+        promise: None,
+        reply: Reply::Stale {
+            learned: Chosen {
+                value: forged,
+                ballot: Some(cert.ballot.clone()),
+            },
+        },
+        share: None,
+        stale_proof: Some((cert, vec![])),
+    };
+    let e = transport
+        .take_answer(&m.node_id(), &prepare, &n.learned(), answer)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("stale answer's proof"), "{e:#}");
+    assert!(transport.transitions().is_empty());
+}
+
+#[tokio::test]
+async fn a_promised_value_needs_a_proof_from_the_acceptors_this_node_trusts() {
+    let h = crate::testing::harness(crate::RelayMode::Never, &[]).await;
+    let n = &h.node;
+    let (m, forged, cert) = forged_closing(&h).await;
+    let transport = Acceptors::new(n);
+    let ballot = ballot(2, n.me);
+    // m verified the forged value: a quorum of the set it names.
+    let verified = Certificate::sign_verified(&m, cert.header.clone(), cert.ballot.clone());
+    let promise = m.seal(
+        Domain::Promise,
+        &Promise {
+            cluster: n.cluster_id,
+            config: 0,
+            ballot: ballot.clone(),
+            accepted: Some(verified),
+        },
+    );
+    let prepare = Request::Prepare {
+        config: 0,
+        ballot: ballot.clone(),
+        have: None,
+    };
+    let answer = PaxosAnswer {
+        promise: Some(promise),
+        reply: Reply::Promise {
+            config: 0,
+            ballot,
+            accepted: Some((cert.ballot.clone(), Some(forged))),
+        },
+        share: Some(cert.clone()),
+        stale_proof: None,
+    };
+    // Otherwise the proposer would offer the forged value again in every
+    // round, and every voter would refuse it.
+    let e = transport
+        .take_answer(&m.node_id(), &prepare, &n.learned(), answer)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("promised value's proof"), "{e:#}");
+}
