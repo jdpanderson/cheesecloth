@@ -61,7 +61,8 @@ pub struct SoftState {
     pub wg_public: Vec<SocketAddr>,
     /// WireGuard endpoints on the node's LANs.
     pub wg_lan: Vec<SocketAddr>,
-    /// Members this node has a live control-plane connection to (sorted).
+    /// Members this node has a live control-plane connection to, sorted
+    /// without repeats (see `SoftTable::live`).
     pub connected: Vec<NodeId>,
     /// WireGuard peer endpoints in this node's kernel with recent handshakes
     /// (sorted).
@@ -89,7 +90,8 @@ impl SoftState {
         unique(&self.control_addrs, MAX_ADDRESSES)
             && unique(&self.wg_public, MAX_ADDRESSES)
             && unique(&self.wg_lan, MAX_ADDRESSES)
-            && unique(&self.connected, MAX_PEERS)
+            && self.connected.len() <= MAX_PEERS
+            && self.connected.is_sorted_by(|a, b| a < b)
             && self.observed.len() <= MAX_PEERS
             && self
                 .observed
@@ -236,10 +238,18 @@ impl SoftTable {
     /// `direct`: the nodes reached from `me` by following connections, first
     /// its own, then those listed by nodes already reached.
     ///
+    /// A connection that another node lists counts only if the node at the
+    /// other end lists it too. Otherwise any member could make any node look
+    /// alive by listing it.
+    ///
     /// A live node's entry is current: it publishes again soon after a
     /// connection comes or goes. A node that stopped keeps its last entry,
-    /// but once its connections time out no live node leads to it, so the
-    /// connections that entry lists don't count.
+    /// but once its connections time out no live node lists it, so no live
+    /// node leads to it.
+    ///
+    /// A node that keeps listing a stopped node it was connected to still
+    /// makes it look alive, because the stopped node's last entry lists it
+    /// too. So this is only a hint.
     pub fn live(&self, me: NodeId, direct: impl IntoIterator<Item = NodeId>) -> BTreeSet<NodeId> {
         let mut live = BTreeSet::from([me]);
         let mut todo: Vec<NodeId> = direct.into_iter().collect();
@@ -247,7 +257,11 @@ impl SoftTable {
             if live.insert(n)
                 && let Some(s) = self.get(&n)
             {
-                todo.extend(s.connected.iter().copied());
+                let both_ends = |m: &NodeId| {
+                    self.get(m)
+                        .is_some_and(|e| e.connected.binary_search(&n).is_ok())
+                };
+                todo.extend(s.connected.iter().filter(|m| both_ends(m)).copied());
             }
         }
         live

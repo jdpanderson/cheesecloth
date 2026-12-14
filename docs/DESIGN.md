@@ -263,7 +263,9 @@ After a timeout, the first one may or may not have happened.
 ## Discovery and resource bounds
 
 Nodes send soft state only when it changes. It spreads through existing
-connections.
+connections. Each node lists the members it is connected to. A member is
+reachable if a chain of connections leads to it from this node, and both
+ends of each connection list it.
 
 | Resource | Limit |
 | --- | --- |
