@@ -63,6 +63,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gives each 5 seconds. A relay also holds an answer over 64 KiB only with
   one of the sender's large-request slots, and refuses to pass a message
   back to its sender.
+- A member that never answered could use up another member's streams to a
+  relay. The relay kept waiting for the answer after the sender gave up on
+  it. A node now stops serving a request when the sender stops waiting for
+  the answer.
 - A change could take several seconds longer while a voter was offline.
   When two nodes made changes at the same time, the one that lost the round
   waited for the offline voter to answer before it tried again. A change now

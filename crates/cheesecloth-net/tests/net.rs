@@ -890,6 +890,37 @@ async fn a_relay_holds_large_answers_only_with_a_large_slot() {
     }
 }
 
+/// A member that never answers can't use up another member's streams or
+/// large slots on a relay: when the sender gives up on a request, the relay
+/// stops it, and the destination does too.
+#[tokio::test]
+async fn a_relay_stops_a_forward_when_the_sender_gives_up() {
+    let (_dir, _relay, n1, n2) = relayed().await;
+    let waiting = || n2.handler.waiting.load(std::sync::atomic::Ordering::SeqCst);
+    // More requests than n1 may have streams open to the relay, two of them
+    // large, that n2 never answers.
+    let stuck: Vec<_> = (0..40)
+        .map(|i| {
+            let body = if i < 2 { vec![0; 100 << 10] } else { vec![] };
+            let (net, to) = (n1.net.clone(), n2.id);
+            tokio::spawn(async move { net.request(to, 94, body, Duration::from_secs(3)).await })
+        })
+        .collect();
+    for request in stuck {
+        assert!(request.await.unwrap().is_err());
+    }
+    assert!(waiting() >= 32, "{} delivered", waiting());
+    // A small request, and one with a large answer, still get through.
+    let r = n1
+        .net
+        .request(n2.id, 5, b"after".to_vec(), T)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&r).ends_with(": after"));
+    let r = n1.net.request(n2.id, 93, vec![], T).await.unwrap();
+    assert_eq!(r.len(), 100 << 10);
+}
+
 #[tokio::test]
 async fn relays_that_cant_deliver_leave_no_route() {
     let (dir, [relay, n1, n2]) = members();
