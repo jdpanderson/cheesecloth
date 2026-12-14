@@ -425,9 +425,20 @@ impl Net {
         mut recv: quinn::RecvStream,
         share: &mut Share,
     ) -> Result<()> {
-        let res = match self.read_request(peer, &mut recv, share).await {
-            Ok(r) => self.dispatch(conn, peer, r.kind, r.body, share).await,
-            Err(e) => Err(e.to_string()),
+        let serve = async {
+            match self.read_request(peer, &mut recv, share).await {
+                Ok(r) => self.dispatch(conn, peer, r.kind, r.body, share).await,
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        let res = tokio::select! {
+            res = serve => res,
+            // The peer stopped waiting for the answer, or the connection
+            // closed. Stop serving the request, so that its stream, its
+            // large slot and any call it makes for it (such as a relayed
+            // delivery) end now. Otherwise a destination that never answers
+            // would hold them as long as the connection lasts.
+            _ = send.stopped() => bail!("the peer stopped waiting for the answer"),
         };
         send.write_all(&encode_response(&res)).await?;
         send.finish()?;
