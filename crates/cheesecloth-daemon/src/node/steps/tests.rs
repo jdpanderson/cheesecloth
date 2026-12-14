@@ -176,3 +176,63 @@ fn a_receiver_finds_the_reference_state_if_it_holds_it() {
         .unwrap();
     assert_eq!((&*sent.state, sent.hash), (&s[0], s[0].hash()));
 }
+
+#[test]
+fn the_states_in_an_answer_are_sent_as_steps() {
+    let s = states(2);
+    let log = log_of(&s);
+    let value = pnyx::Agreed {
+        version: 2,
+        config: Config {
+            protected: false,
+            number: 0,
+            acceptors: Default::default(),
+        },
+        next: None,
+        value: s[2].clone(),
+    };
+    let ballot = crate::testing::ballot(1, NodeId([1; 32]));
+    // Real answers carry the hash of their state in a certificate.
+    let cert = Certificate {
+        verified: false,
+        header: Header::of(ClusterId([7; 32]), &value),
+        ballot: ballot.clone(),
+        sigs: Default::default(),
+    };
+    let promise = PaxosAnswer {
+        promise: None,
+        reply: Reply::Promise {
+            config: 0,
+            ballot: ballot.clone(),
+            accepted: Some((ballot.clone(), Some(value.clone()))),
+        },
+        share: Some(cert.clone()),
+        stale_proof: None,
+    };
+    let stale = PaxosAnswer {
+        promise: None,
+        reply: Reply::Stale {
+            learned: pnyx::Chosen {
+                value,
+                ballot: Some(ballot),
+            },
+        },
+        share: None,
+        stale_proof: Some((cert, Vec::new())),
+    };
+    let decoder = Decoder { reference: &s[1] };
+    for answer in [promise, stale] {
+        let reply = answer.reply.clone();
+        let wire = encoder(&s[1], &log).paxos_answer(answer);
+        let sent = match &wire.reply {
+            Reply::Promise {
+                accepted: Some((_, Some(v))),
+                ..
+            } => &v.value,
+            Reply::Stale { learned } => learned.state(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(*sent, WireState::Steps(steps_of(&s[2..])));
+        assert_eq!(decoder.paxos_answer(wire).unwrap().reply, reply);
+    }
+}
