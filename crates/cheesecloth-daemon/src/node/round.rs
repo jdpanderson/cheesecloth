@@ -196,6 +196,18 @@ impl Node {
             if let Some(next) = &v.value.next {
                 super::acceptors::check_set(next, b, &v.value.value).map_err(anyhow::Error::msg)?;
                 self.check_reconfiguration(b, &v.value, &self.live())?;
+            } else {
+                // A change that removes a voter closes its configuration and
+                // names new voters, as `Node::change_to` does. Otherwise the
+                // removed member would still vote.
+                ensure!(
+                    v.value
+                        .config
+                        .acceptors
+                        .iter()
+                        .all(|a| v.value.value.is_member(a)),
+                    "the change removes a voter without closing its configuration"
+                );
             }
         }
         let identity = self.identity.clone();
