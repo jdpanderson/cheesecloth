@@ -69,6 +69,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a made-up value, and the proposer then offered that value, or sent its
   certificate, in every round, where the other voters refused it. A
   proposer now counts only the voters it trusts for the configuration.
+- Any member could make any node look reachable by listing a connection to
+  it in its soft state. Voters that had stopped were then never replaced,
+  and members that were offline could be picked as voters. A connection
+  now counts only if both ends list it.
 - A member making a change could take a present voter out of the voters by
   sending that voter's old `GiveUpAcceptor` command again. The state
   machine refused the command as a replay, but voters still left the voter

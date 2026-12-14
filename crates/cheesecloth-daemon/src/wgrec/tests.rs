@@ -19,13 +19,15 @@ async fn behind_nat() -> Harness {
         f.ifaces.nets = vec!["10.1.0.0/24".parse().unwrap()];
     }
     let (me, p) = (h.node.me, h.peers[1].id());
+    let mut connected = vec![me, p];
+    connected.sort();
     h.soft(
         0,
         SoftState {
             public: true,
             relay: true,
             wg_public: vec![sa(R_WG)],
-            connected: vec![me, p],
+            connected,
             observed: vec![
                 Observed {
                     node: me,

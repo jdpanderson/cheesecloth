@@ -134,33 +134,65 @@ fn a_parked_entry_is_checked_when_its_node_becomes_a_member() {
 
 #[test]
 fn only_live_nodes_count_as_connected() {
-    let [relay, other_relay, member, dead, site] = [(); 5].map(|()| Identity::generate());
+    let [relay, other_relay, member, liar, dead, site, joiner] =
+        [(); 7].map(|()| Identity::generate());
     let me = NodeId([1; 32]);
     let connected = |id: &Identity, to: &[&Identity]| {
+        let mut to: Vec<NodeId> = to.iter().map(|t| t.node_id()).collect();
+        to.sort();
         soft_entry(
             id,
             SoftState {
                 seq: 1,
-                connected: to.iter().map(|t| t.node_id()).collect(),
+                connected: to,
                 ..Default::default()
             },
         )
     };
     let mut t = SoftTable::default();
+    let st = members_of([&relay, &other_relay, &member, &liar, &dead]);
     // me - relay - other_relay - member: a member behind NAT at another
-    // relay.
-    let st = members_of([&relay, &other_relay, &dead]);
-    t.merge(connected(&relay, &[&other_relay]), &st);
-    t.merge(connected(&other_relay, &[&member, &relay]), &st);
-    // `dead` stopped, and its last entry still lists `site`.
-    t.merge(connected(&dead, &[&site]), &st);
+    // relay. Each link is listed at both ends. `joiner` has no entry yet,
+    // so its link to `other_relay` is listed at one end only.
+    for (id, to) in [
+        (&relay, &[&other_relay, &liar][..]),
+        (&other_relay, &[&member, &relay, &joiner]),
+        (&member, &[&other_relay]),
+        // `liar` is connected to `relay`, and says it is connected to
+        // `dead` too.
+        (&liar, &[&relay, &dead]),
+        // `dead` stopped. Its last entry lists only `site`.
+        (&dead, &[&site]),
+    ] {
+        assert!(t.merge(connected(id, to), &st));
+    }
 
     let live = t.live(me, [relay.node_id()]);
-    let expected = BTreeSet::from([me, relay.node_id(), other_relay.node_id(), member.node_id()]);
+    let expected = BTreeSet::from([
+        me,
+        relay.node_id(),
+        other_relay.node_id(),
+        member.node_id(),
+        liar.node_id(),
+    ]);
     assert_eq!(live, expected);
 
     // Cut off from everyone: only this node.
     assert_eq!(t.live(me, []), BTreeSet::from([me]));
+
+    // A list out of order is refused, like one with repeats.
+    let mut out_of_order = vec![relay.node_id(), dead.node_id()];
+    out_of_order.sort();
+    out_of_order.reverse();
+    let entry = soft_entry(
+        &liar,
+        SoftState {
+            seq: 2,
+            connected: out_of_order,
+            ..Default::default()
+        },
+    );
+    assert!(!t.merge(entry, &st));
 }
 
 #[test]
