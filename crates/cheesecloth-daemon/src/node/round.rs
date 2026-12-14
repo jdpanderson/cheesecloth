@@ -119,7 +119,7 @@ impl Node {
             // Checked here even if `learn` then ignores it as already known.
             let held = self.learned();
             let states = [base.chosen.state(), held.chosen.state()];
-            let mut trusted = self.trusted(Some(base.chosen.state()));
+            let mut trusted = self.trusted();
             trusted.follow_all(self.cluster_id, &base.transitions, Keys(&states))?;
             base.cert
                 .check_proves(

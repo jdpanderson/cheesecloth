@@ -66,7 +66,9 @@ Not covered:
 - A certificate is checked with the keys of the state it is about, then the
   keys of the checking node's own state. Transitions carry no state, so they
   are checked with the keys of the state being caught up to, and of the
-  node's own state.
+  node's own state. A node checks a transition once, before it stores it.
+  It doesn't check stored ones again: their keys may be only in a state it
+  hasn't reached yet.
 - Soft-state entries are checked with the keys of members. An entry from a
   node that isn't a member yet waits unchecked, and is checked when the node
   becomes a member.
