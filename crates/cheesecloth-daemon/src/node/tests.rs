@@ -519,6 +519,17 @@ async fn an_acceptor_accepts_only_valid_changes() {
     let e = checked_accept(n, p, accept(ahead)).await.unwrap_err();
     assert!(e.contains("invalid successor"), "{e}");
 
+    // This node, the only voter, leaves without closing the configuration:
+    // it would still vote.
+    let leave = cheesecloth_core::state::Request {
+        at_ms: cheesecloth_core::now_ms().max(base.value.now_ms),
+        command: signed(&n.identity, Some(n.cluster_id), Command::Leave),
+    };
+    let e = checked_accept(n, p, accept(next(Some(leave))))
+        .await
+        .unwrap_err();
+    assert!(e.contains("removes a voter without closing"), "{e}");
+
     // p's own signed command is a valid change.
     let request = cheesecloth_core::state::Request {
         at_ms: cheesecloth_core::now_ms().max(base.value.now_ms),
