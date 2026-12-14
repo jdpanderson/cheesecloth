@@ -327,15 +327,28 @@ impl Trusted {
     /// Checks `transition`, a closing value's certificate for the frontier,
     /// and then trusts the set it names.
     pub fn follow(&mut self, transition: &Certificate, keys: Keys<'_>) -> Result<()> {
+        if !transition.is_transition() {
+            bail!("not a transition");
+        }
+        self.check(transition, keys)?;
+        self.extend(transition)
+    }
+
+    /// Trusts the set that `transition` names, if it closes the frontier's
+    /// set. Its signatures are not checked here: only for a transition that
+    /// was checked before (see `Transitions::trusted`).
+    fn extend(&mut self, transition: &Certificate) -> Result<()> {
         let Some(next) = &transition.header.next else {
             bail!("not a transition");
         };
-        self.check(transition, keys)?;
-        if next.number != transition.header.config.number + 1 || !valid_config(next) {
+        let number = transition.header.config.number;
+        if number != self.frontier() || self.0.get(&number) != Some(&transition.header.config) {
+            bail!("the transition doesn't close the latest trusted configuration");
+        }
+        if next.number != number + 1 || !valid_config(next) {
             bail!("invalid successor configuration");
         }
-        self.0
-            .insert(transition.header.config.number + 1, next.clone());
+        self.0.insert(number + 1, next.clone());
         Ok(())
     }
 
@@ -380,7 +393,8 @@ impl Transitions {
         files::save(path, self)
     }
 
-    /// Adds a checked transition. Returns true if it's new.
+    /// Adds a transition whose signatures were checked. Returns true if
+    /// it's new.
     pub fn insert(&mut self, transition: Certificate) -> bool {
         debug_assert!(transition.is_transition());
         let number = transition.header.config.number;
@@ -394,10 +408,15 @@ impl Transitions {
     /// The acceptor sets trusted from `latest`, a state this node has
     /// checked, and `proof`, its certificate: theirs, and the ones the stored
     /// transitions lead to.
-    pub fn trusted(&self, latest: &Agreed, proof: &Certificate, keys: Keys<'_>) -> Trusted {
+    ///
+    /// Every stored transition was checked before it was stored, so its
+    /// signatures aren't checked again. They may not be checkable now: the
+    /// keys came from the newer state it was checked with, which this node
+    /// may not have reached yet.
+    pub fn trusted(&self, latest: &Agreed, proof: &Certificate) -> Trusted {
         let mut trusted = Trusted::new(latest, proof);
         for t in self.0.range(trusted.frontier()..).map(|(_, t)| t) {
-            if t.header.config.number != trusted.frontier() || trusted.follow(t, keys).is_err() {
+            if trusted.extend(t).is_err() {
                 break;
             }
         }

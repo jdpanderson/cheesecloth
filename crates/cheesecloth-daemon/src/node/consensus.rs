@@ -622,7 +622,7 @@ impl Node {
                     // `catch_up_days` (see `ClusterState::former`).
                     let states = [chosen.state(), current.state()];
                     let keys = proof::Keys(&states);
-                    let mut trusted = stored.trusted(&current.value, &learned.cert, keys);
+                    let mut trusted = stored.trusted(&current.value, &learned.cert);
                     let mut changed = false;
                     for t in trusted.follow_all(self.cluster_id, &transitions, keys)? {
                         changed |= stored.insert(t.clone());
@@ -796,19 +796,16 @@ impl Node {
     /// The latest configuration whose acceptors this node can check proofs
     /// against: its state's, and the ones its transitions lead to.
     fn frontier(&self) -> u64 {
-        self.trusted(None).frontier()
+        self.trusted().frontier()
     }
 
     /// The acceptor sets this node trusts (see `Trusted`): those of its
     /// agreed state and its proof, and the ones its transitions lead to.
-    /// The acceptors' keys come from its agreed state, and from `with`, a
-    /// newer state it is checking, if any.
-    pub(super) fn trusted(&self, with: Option<&ClusterState>) -> Trusted {
+    pub(super) fn trusted(&self) -> Trusted {
         let learned = self.learned();
-        let states: Vec<&ClusterState> = with.into_iter().chain([learned.chosen.state()]).collect();
         self.transitions
             .lock()
-            .trusted(&learned.chosen.value, &learned.cert, proof::Keys(&states))
+            .trusted(&learned.chosen.value, &learned.cert)
     }
 
     /// Fetches the agreed state from `from`, which holds `version`, if that's

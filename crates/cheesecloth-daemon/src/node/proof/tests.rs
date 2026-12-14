@@ -147,14 +147,24 @@ fn transitions_lead_to_later_acceptor_sets() {
     assert_eq!(trusted.frontier(), 2);
     trusted.check(&later, keys).unwrap();
 
-    // Stored transitions extend a node's trust the same way.
+    // Stored transitions extend a node's trust the same way. Their
+    // signatures were checked before they were stored, so no keys are
+    // needed.
     let mut stored = Transitions::default();
     assert!(stored.insert(t0.clone()));
     assert!(!stored.insert(t0));
-    stored.insert(t1);
-    let trusted = stored.trusted(&mine, &own, keys);
+    stored.insert(t1.clone());
+    let trusted = stored.trusted(&mine, &own);
     assert_eq!(trusted.frontier(), 2);
     assert_eq!(stored.since(1).len(), 1);
+    // But each must close the set trusted before it: one for another set
+    // of configuration 0 leads nowhere.
+    let mut other0 = value(6, 0, set(&[&k[1]]), 1000);
+    other0.next = Some(other0.config.successor(set(&[&k[1]]), false));
+    let mut stored = Transitions::default();
+    stored.insert(certify(&other0, &b, &[&k[1]]));
+    stored.insert(t1);
+    assert_eq!(stored.trusted(&mine, &own).frontier(), 0);
 }
 
 #[test]

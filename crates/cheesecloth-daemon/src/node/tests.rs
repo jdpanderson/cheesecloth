@@ -678,6 +678,69 @@ async fn a_state_after_changes_of_acceptors_is_checked_through_the_transitions()
     assert_eq!(served.chosen, later);
 }
 
+/// A node more than one message of transitions behind catches up over
+/// several fetches, even when a member that joined after it fell behind
+/// signed them: that member's key is only in the newer state.
+#[tokio::test]
+async fn a_node_far_behind_catches_up_through_a_new_members_transitions() {
+    use crate::{
+        node::proof::{Header, Proven, Transitions},
+        testing::member_record,
+    };
+
+    let h = harness(RelayMode::Never, &[]).await;
+    let n = &h.node;
+    let start = (*n.agreed()).clone();
+    let r = Identity::generate();
+    let mut with_r = start.value.value.clone();
+    let mut record = member_record(r.node_id(), Permissions::ALL);
+    record.info = member_info(&r, "r");
+    record.info_sig = r.seal(Domain::MemberInfo, &record.info).sig;
+    with_r.members.insert(r.node_id(), record);
+    let at = |number: u64, acceptor: NodeId, closes: bool| {
+        let mut v = start.clone();
+        v.value.version = start.value.version + number + 1;
+        v.value.config.number = number;
+        v.value.config.acceptors = BTreeSet::from([acceptor]);
+        v.value.next = closes.then(|| {
+            v.value
+                .config
+                .successor(BTreeSet::from([r.node_id()]), false)
+        });
+        v.value.value = with_r.clone();
+        v.ballot = Some(ballot(1, acceptor));
+        v
+    };
+    let certify = |c: &Chosen, by: &Identity| {
+        let header = Header::of(n.cluster_id, &c.value);
+        certificate(&[by], header, c.ballot.clone().unwrap(), false)
+    };
+    // This node closes configuration 0, naming r. r closes configurations
+    // 1 to 399, which take more than one message.
+    let mut held = Transitions::default();
+    held.insert(certify(&at(0, n.me, true), &n.identity));
+    for number in 1..400 {
+        held.insert(certify(&at(number, r.node_id(), true), &r));
+    }
+    assert!(held.since(0).len() < 400);
+    let latest = at(400, r.node_id(), false);
+    let cert = certify(&latest, &r);
+
+    // Each fetch asks for the transitions from this node's frontier.
+    let mut fetches = 0;
+    while n.agreed().value.version != latest.value.version && fetches < 5 {
+        fetches += 1;
+        let proven = Proven {
+            chosen: latest.clone(),
+            cert: cert.clone(),
+            transitions: held.since(n.trusted().frontier()),
+        };
+        let _ = n.take_state(proven).await;
+    }
+    assert_eq!(n.agreed().value.version, latest.value.version);
+    assert_eq!(fetches, 2);
+}
+
 #[tokio::test]
 async fn an_acceptor_gives_up_its_role_before_it_leaves() {
     let h = harness(RelayMode::Never, &[false, false]).await;
