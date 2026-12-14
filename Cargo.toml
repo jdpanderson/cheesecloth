@@ -67,3 +67,10 @@ unimplemented = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# aws-lc builds its C code with the profile's opt-level. Its ML-DSA has
+# assembly only on Linux and macOS, so in a debug build on Windows each
+# signature check takes ten times as long, and tests that time consensus
+# rounds fail there.
+[profile.dev.package.aws-lc-sys]
+opt-level = 3
