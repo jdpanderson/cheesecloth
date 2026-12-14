@@ -15,15 +15,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ClusterId, Domain, Identity, NodeId, PublicKey, Signature, Signed, WgKey};
 
-/// The most members a network may have, fixed when this is built. Every
-/// byte limit follows from it. A network records its founder's limit (see
+/// The most members a network may have, fixed when this is built. The
+/// message limits follow from it. A network records its founder's limit (see
 /// `Settings::max_members`), and a node built with a lower limit can't take
-/// part in it.
+/// part in it. The limits that all nodes must agree on follow from the
+/// network's limit, not this one, so nodes of builds with other limits
+/// agree.
 pub const MAX_MEMBERS: usize = 256;
-/// The largest agreed state, in bytes. A member record is about 6 KiB, and
-/// a removed member's key about 2 KiB (see `ClusterState::former`). The
-/// rest leaves room for proposals, invites and recent commands.
-pub const MAX_STATE_BYTES: usize = MAX_MEMBERS * (10 << 10);
+/// The agreed state may have this many bytes for each member it may have.
+/// A member record is about 6 KiB, and a removed member's key about 2 KiB
+/// (see `ClusterState::former`). The rest leaves room for proposals, invites
+/// and recent commands.
+pub const STATE_BYTES_PER_MEMBER: usize = 10 << 10;
+/// The largest agreed state this build can take part with, in bytes (see
+/// `ClusterState::max_bytes`).
+pub const MAX_STATE_BYTES: usize = MAX_MEMBERS * STATE_BYTES_PER_MEMBER;
 /// The most bytes of transitions (the proofs of changes of acceptors) sent
 /// with a state. A transition with seven signatures is about 25 KiB.
 pub const MAX_TRANSITION_BYTES: usize = 1 << 20;
@@ -578,7 +584,7 @@ pub struct ClusterState {
     /// they signed as acceptors can still be checked (see `key`). Members
     /// keep those proofs for `catch_up_days`, so each key is kept a day
     /// longer, for the clocks of the members to differ. At most
-    /// `MAX_MEMBERS` keys are kept: if more members leave in that time, the
+    /// `max_members` keys are kept: if more members leave in that time, the
     /// oldest keys go first.
     pub former: BTreeMap<NodeId, FormerKey>,
     /// Recently applied commands, by [`Signed::content_digest`], so the same
@@ -744,9 +750,23 @@ impl ClusterState {
         self.members.contains_key(node)
     }
 
+    /// The most members the network may have (see `Settings::max_members`).
+    /// Before genesis, this build's limit.
+    pub fn max_members(&self) -> usize {
+        self.settings
+            .as_ref()
+            .map_or(MAX_MEMBERS, |s| usize::from(s.max_members))
+    }
+
+    /// The largest agreed state the network may have, in bytes. It follows
+    /// from the network's limit, so all nodes agree on it.
+    pub fn max_bytes(&self) -> usize {
+        self.max_members() * STATE_BYTES_PER_MEMBER
+    }
+
     /// Whether this build can take part in the network: the network's most
-    /// members must be at most this build's `MAX_MEMBERS`, as every byte
-    /// limit follows from it.
+    /// members must be at most this build's `MAX_MEMBERS`, as the message
+    /// limits follow from it.
     pub fn fits_this_build(&self) -> Result<(), String> {
         let max = self.settings.as_ref().map_or(0, |s| s.max_members);
         if usize::from(max) > MAX_MEMBERS {
@@ -1331,12 +1351,9 @@ impl ClusterState {
 
     /// Refuses a new member when the network has its most members.
     fn check_room(&self) -> Result<(), CommandError> {
-        let max = self
-            .settings
-            .as_ref()
-            .map_or(MAX_MEMBERS as u16, |s| s.max_members);
-        if self.members.len() >= usize::from(max) {
-            return Err(CommandError::Full(max));
+        let max = self.max_members();
+        if self.members.len() >= max {
+            return Err(CommandError::Full(max as u16));
         }
         Ok(())
     }
@@ -1350,7 +1367,7 @@ impl ClusterState {
                     removed_at_ms: at,
                 },
             );
-            while self.former.len() > MAX_MEMBERS {
+            while self.former.len() > self.max_members() {
                 let oldest = self
                     .former
                     .iter()

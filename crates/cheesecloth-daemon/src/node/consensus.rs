@@ -18,8 +18,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use cheesecloth_core::{
     Domain, NodeId, now_ms,
     state::{
-        ClusterState, Command, CommandError, DEFAULT_CATCH_UP_DAYS, MAX_STATE_BYTES, Outcome,
-        Permission, Request, Response, SignedCommand, invite_id,
+        ClusterState, Command, CommandError, DEFAULT_CATCH_UP_DAYS, Outcome, Permission, Request,
+        Response, SignedCommand, invite_id,
     },
 };
 use pnyx::{Change, Options, Reply, propose};
@@ -79,9 +79,9 @@ pub enum Refused {
     NoPresentMajority,
     #[error(
         "the change would make the agreed state {size} bytes, over the limit of \
-         {MAX_STATE_BYTES}; remove members or wait for invites and proposals to expire"
+         {limit}; remove members or wait for invites and proposals to expire"
     )]
-    TooLarge { size: usize },
+    TooLarge { size: usize, limit: usize },
     /// The state machine refused a command that a change needs.
     #[error("{0}")]
     Command(CommandError),
@@ -170,7 +170,7 @@ impl Node {
         if next == agreed.value {
             return Ok(Change::Keep);
         }
-        check_size(&agreed.value, &next, MAX_STATE_BYTES)?;
+        check_size(&agreed.value, &next)?;
         super::acceptors::check_policy(agreed, &next).map_err(Refused::Security)?;
         let current = agreed.acceptors();
         if current.iter().all(|a| next.is_member(a)) {
@@ -979,18 +979,14 @@ pub(super) fn start_over(removed: &Result<()>, moved: bool, attempt: u32) -> boo
     again && moved && attempt < LEAVE_ATTEMPTS
 }
 
-/// Refuses a change that makes the state larger than `max` bytes. A change
-/// that doesn't make it larger passes, so a state over the limit can still be
-/// made smaller.
-pub(super) fn check_size(
-    before: &ClusterState,
-    after: &ClusterState,
-    max: usize,
-) -> Result<(), Refused> {
+/// Refuses a change that makes the state larger than the network allows
+/// (see `ClusterState::max_bytes`). A change that doesn't make it larger
+/// passes, so a state over the limit can still be made smaller.
+pub(super) fn check_size(before: &ClusterState, after: &ClusterState) -> Result<(), Refused> {
     let size = |s: &ClusterState| postcard::to_stdvec(s).expect("serializable").len();
-    let after = size(after);
-    if after > max && after > size(before) {
-        return Err(Refused::TooLarge { size: after });
+    let (after, limit) = (size(after), before.max_bytes());
+    if after > limit && after > size(before) {
+        return Err(Refused::TooLarge { size: after, limit });
     }
     Ok(())
 }

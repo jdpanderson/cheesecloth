@@ -1063,13 +1063,29 @@ async fn the_member_record_follows_the_facts() {
 }
 
 #[test]
-fn a_change_may_not_make_the_state_too_large() {
+fn a_change_may_not_make_the_state_larger_than_the_network_allows() {
     use super::consensus::check_size;
-    let small = ClusterState::default();
+    let size = |st: &ClusterState| postcard::to_stdvec(st).unwrap().len();
+    // A network of at most one member may have a state of 10 KiB, whatever
+    // this build's limit.
+    let small = ClusterState {
+        settings: Some(cheesecloth_core::state::Settings {
+            max_members: 1,
+            ..cheesecloth_core::state::Settings::new("100.64.0.0/24".parse().unwrap())
+        }),
+        ..ClusterState::default()
+    };
+    let limit = small.max_bytes();
+    assert_eq!(limit, 10 << 10);
     let mut large = small.clone();
-    for i in 0..10u8 {
+    for i in 0u16.. {
+        if size(&large) > limit {
+            break;
+        }
+        let mut id = [0; 32];
+        id[..2].copy_from_slice(&i.to_be_bytes());
         large.invites.insert(
-            [i; 32],
+            id,
             cheesecloth_core::state::Invite {
                 creator: NodeId([1; 32]),
                 created_at_ms: 0,
@@ -1078,15 +1094,22 @@ fn a_change_may_not_make_the_state_too_large() {
             },
         );
     }
-    let max = postcard::to_stdvec(&large).unwrap().len() - 1;
-    let e = check_size(&small, &large, max).unwrap_err();
-    assert!(matches!(e, Refused::TooLarge { .. }), "{e}");
+    let e = check_size(&small, &large).unwrap_err();
+    assert_eq!(
+        e,
+        Refused::TooLarge {
+            size: size(&large),
+            limit
+        }
+    );
     // Under the limit, or not growing: allowed.
-    assert!(check_size(&small, &large, max + 1).is_ok());
+    let mut fits = large.clone();
+    fits.invites.pop_last();
+    assert!(check_size(&small, &fits).is_ok());
     let mut smaller = large.clone();
     smaller.invites.pop_first();
-    assert!(check_size(&large, &smaller, max).is_ok());
-    assert!(check_size(&large, &large, max).is_ok());
+    assert!(check_size(&large, &smaller).is_ok());
+    assert!(check_size(&large, &large).is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

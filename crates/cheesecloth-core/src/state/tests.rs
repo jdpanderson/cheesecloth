@@ -1081,6 +1081,28 @@ fn the_member_limit_is_fixed_at_genesis_within_this_build() {
     assert!(e.contains("MAX_MEMBERS"), "{e}");
 }
 
+/// At most the network's limit of removed members' keys are kept, whatever
+/// this build's limit, so nodes of all builds make the same states.
+#[test]
+fn the_networks_limit_caps_the_keys_of_removed_members() {
+    let a = Node::new();
+    let (mut st, out) = genesis_with_limit(&a, 2);
+    out.unwrap();
+    let others: Vec<Node> = (0..3).map(|_| Node::new()).collect();
+    for (i, n) in (0u8..).zip(&others) {
+        let at = 2000 + 1000 * u64::from(i);
+        invite(&mut st, &a, at, [i + 1; 32]);
+        redeem(&mut st, &a, n, at + 100, [i + 1; 32]).unwrap();
+        st.apply(&n.cmd(st.cluster_id, at + 200, Command::Leave))
+            .unwrap();
+    }
+    // The oldest key goes first.
+    let kept: Vec<NodeId> = st.former.keys().copied().collect();
+    let mut newest = vec![others[1].nid(), others[2].nid()];
+    newest.sort();
+    assert_eq!(kept, newest);
+}
+
 /// A member's key stays in the state for `catch_up_days`, and a day more,
 /// after it leaves, so the proofs it signed as an acceptor can be checked.
 #[test]
