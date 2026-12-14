@@ -55,6 +55,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A faulty member could make a relay hold any amount of memory. For a timed
+  message, used for hole punching, a relay answered at once and then passed
+  the message on, with no limit on how many it passed on at once and no
+  time limit. It now passes on four at a time for each connection, and
+  gives each 5 seconds. A relay also holds an answer over 64 KiB only with
+  one of the sender's large-request slots, and refuses to pass a message
+  back to its sender.
 - A change could take several seconds longer while a voter was offline.
   When two nodes made changes at the same time, the one that lost the round
   waited for the offline voter to answer before it tried again. A change now

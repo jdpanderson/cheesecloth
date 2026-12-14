@@ -192,8 +192,9 @@ succeeds. There are no per-peer rules; use a host firewall to limit traffic.
 
 A path uses a LAN address, a public endpoint, or NAT hole punching. For two
 peers behind NAT, a relay shares the endpoints it sees and tells both to send
-packets from their WireGuard ports. The lower ID then starts the handshake.
-This works for IPv4 only.
+packets from their WireGuard ports. It times its messages so both arrive at
+the same moment. The lower ID then starts the handshake. This works for IPv4
+only.
 
 A failed path is removed, and the daemon waits 35 seconds so the old NAT
 mapping expires. Repeated failures back off to five minutes. WireGuard traffic
@@ -267,7 +268,8 @@ connections.
 | Members | `MAX_MEMBERS`, set when built: 256 |
 | Agreed state | 10 KiB per member of `MAX_MEMBERS`: 2.5 MiB |
 | Request or response | Two agreed states and 2 MiB: 7 MiB |
-| Requests over 64 KiB | 2 at a time per member connection |
+| Requests over 64 KiB, and the answers a relay passes on for them | 2 at a time per member connection |
+| Timed messages a relay passes on | 4 at a time per member connection, 5 seconds each |
 | Streams per member connection | 32 two-way, 16 one-way |
 | Unread data per stream | 256 KiB |
 | Join request | 64 KiB |
