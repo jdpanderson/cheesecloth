@@ -236,11 +236,22 @@ async fn assert_kept(conn: &quinn::Connection, what: &str) {
 #[tokio::test]
 async fn direct_request_between_members() {
     let (_dir, [a, b]) = members();
+    assert!(a.net.clock_offsets().is_empty());
     let r = a.net.request(b.id, 7, b"hi".to_vec(), T).await.unwrap();
     assert_eq!(
         String::from_utf8(r).unwrap(),
         format!("{} from {} svc 7: hi", b.id.short(), a.id.short())
     );
+    // b saw a's clock in the request header; a saw b's in the response.
+    for (net, peer) in [(&a.net, b.id), (&b.net, a.id)] {
+        let offsets = net.clock_offsets();
+        assert_eq!(offsets.len(), 1);
+        assert_eq!(offsets[0].0, peer);
+        assert!(
+            offsets[0].1.abs() < 1000,
+            "same machine, same clock: {offsets:?}"
+        );
+    }
     // The connection is reused in the other direction.
     assert!(b.net.is_connected(&a.id));
     let r = b.net.request(a.id, 1, b"back".to_vec(), T).await.unwrap();
@@ -248,32 +259,54 @@ async fn direct_request_between_members() {
     // Remote errors come back as errors.
     let e = a.net.request(b.id, 99, vec![], T).await.unwrap_err();
     assert!(e.to_string().contains("refused"), "{e:#}");
+    // So does a request that isn't answered in time.
+    let e = a
+        .net
+        .request(b.id, 95, vec![], Duration::from_millis(200))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("timed out"), "{e:#}");
 }
 
 #[tokio::test]
-async fn non_member_can_only_join() {
+async fn a_non_member_can_only_join() {
+    use cheesecloth_net::CallError;
     let (dir, [a]) = members();
     let outsider = node(&dir);
-    let r = outsider
-        .net
-        .join(CLUSTER, &peer_of(&a), b"please")
-        .await
-        .unwrap();
+    let peer = peer_of(&a);
+    // First, while the outsider has no connection to `a` to reuse: an
+    // error says whether the request was sent.
+    let dead = TokenPeer {
+        node_id: a.id,
+        addrs: vec!["127.0.0.1:9".parse().unwrap()],
+    };
+    let e = outsider.net.join(CLUSTER, &dead, b"x").await.unwrap_err();
+    assert!(matches!(e, CallError::NotSent(_)), "{e:#}");
+    // The member's key is pinned.
+    let wrong = TokenPeer {
+        node_id: NodeId([3; 32]),
+        addrs: peer.addrs.clone(),
+    };
+    assert!(outsider.net.join(CLUSTER, &wrong, b"x").await.is_err());
+
+    let r = outsider.net.join(CLUSTER, &peer, b"please").await.unwrap();
     assert!(r.starts_with(b"welcome "));
+    assert!(outsider.net.join(CLUSTER, &peer, &[0; 1000]).await.is_ok());
+    let big = outsider.net.join(CLUSTER, &peer, &vec![0; 1 << 20]).await;
+    assert!(big.is_err(), "a 1 MiB join request must be refused");
+    // Wrong cluster ID is refused even for joins.
+    let e = outsider
+        .net
+        .join(ClusterId([1; 32]), &peer, b"x")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CallError::Remote(ref m) if m.contains("wrong cluster")),
+        "{e:#}"
+    );
     // Any other request is refused.
     let e = outsider.net.request(a.id, 1, vec![], T).await.unwrap_err();
     assert!(e.to_string().contains("not a member"), "{e:#}");
-}
-
-#[tokio::test]
-async fn join_pins_the_member_key() {
-    let (dir, [a]) = members();
-    let outsider = node(&dir);
-    let wrong = TokenPeer {
-        node_id: NodeId([3; 32]),
-        addrs: vec![a.net.local_addr().unwrap()],
-    };
-    assert!(outsider.net.join(CLUSTER, &wrong, b"x").await.is_err());
 }
 
 #[tokio::test]
@@ -289,6 +322,13 @@ async fn forwarding_through_a_relay() {
         format!("{} from {} svc 5: via relay", n2.id.short(), n1.id.short())
     );
     assert!(!n1.net.is_connected(&n2.id));
+    // The relay passes on the destination's refusal.
+    let e = n1.net.request(n2.id, 99, vec![], T).await.unwrap_err();
+    assert!(e.to_string().contains("refused"), "{e:#}");
+    // Service 97 drops n1's connection to n2 (there is none) and answers
+    // late, but through a relay the answer still arrives.
+    let r = n1.net.request(n2.id, 97, vec![], T).await.unwrap();
+    assert_eq!(r, b"too late");
 
     // Synchronized forwarding returns without the destination's response.
     let r = n2
@@ -297,6 +337,19 @@ async fn forwarding_through_a_relay() {
         .await
         .unwrap();
     assert!(r.is_none());
+    // A relay refuses to forward a message to its sender.
+    for synchronized in [false, true] {
+        let error = n1
+            .net
+            .forward_via(relay.id, n1.id, 5, b"me".to_vec(), synchronized)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, cheesecloth_net::CallError::NotSent(_)),
+            "{error:#}"
+        );
+        assert!(format!("{error:#}").contains("to its sender"), "{error:#}");
+    }
 }
 
 /// A member counts as seen alive (see `Net::confirmed`) while this node
@@ -370,8 +423,10 @@ async fn a_disabled_relay_refuses_both_forwarding_modes_before_delivery() {
 }
 
 #[tokio::test]
-async fn soft_state_push() {
+async fn soft_state_is_pushed_on_live_connections() {
     let (_dir, [a, b]) = members();
+    let e = a.net.push_state(b.id, b"x").await.unwrap_err();
+    assert!(e.to_string().contains("not connected"), "{e:#}");
     a.net.connect(b.id).await.unwrap();
     a.net.push_state(b.id, b"state").await.unwrap();
     for _ in 0..50 {
@@ -388,11 +443,10 @@ async fn soft_state_push() {
 
 #[tokio::test]
 async fn soft_state_pushes_are_limited_to_one_batch() {
-    let (dir, [a, b]) = members();
-    a.net.connect(b.id).await.unwrap();
+    let (dir, [b]) = members();
     let too_big = vec![0; cheesecloth_net::MAX_STATE_PAYLOAD + 1];
-    assert!(a.net.push_state(b.id, &too_big).await.is_err());
-
+    // `push_state` refuses to send one (see
+    // `payload_budgets_include_framing_and_oversized_replies_return_errors`).
     // A member that sends one anyway is not heard.
     let id = Arc::new(Identity::generate());
     dir.members.lock().unwrap().insert(id.node_id());
@@ -459,34 +513,6 @@ async fn probe_dials_back() {
     // A dead address fails.
     let dead: SocketAddr = "127.0.0.1:9".parse().unwrap();
     assert!(a.net.probe(b.id, dead).await.is_err());
-}
-
-#[tokio::test]
-async fn oversized_join_requests_are_refused() {
-    let (dir, [a]) = members();
-    let outsider = node(&dir);
-    let peer = peer_of(&a);
-    let small = outsider.net.join(CLUSTER, &peer, &[0; 1000]).await;
-    assert!(small.is_ok());
-    let big = outsider.net.join(CLUSTER, &peer, &vec![0; 1 << 20]).await;
-    assert!(big.is_err(), "a 1 MiB join request must be refused");
-}
-
-#[tokio::test]
-async fn requests_and_responses_carry_clocks() {
-    let (_dir, [a, b]) = members();
-    assert!(a.net.clock_offsets().is_empty());
-    a.net.request(b.id, 1, vec![], T).await.unwrap();
-    // b saw a's clock in the request header; a saw b's in the response.
-    for (net, peer) in [(&a.net, b.id), (&b.net, a.id)] {
-        let offsets = net.clock_offsets();
-        assert_eq!(offsets.len(), 1);
-        assert_eq!(offsets[0].0, peer);
-        assert!(
-            offsets[0].1.abs() < 1000,
-            "same machine, same clock: {offsets:?}"
-        );
-    }
 }
 
 // ------------------------------------------------- non-member connections
@@ -617,17 +643,6 @@ async fn guests_are_capped_per_address() {
 }
 
 #[tokio::test]
-async fn a_node_can_bind_one_ipv6_address() {
-    let dir = cluster();
-    let a = strict_with(&dir, Duration::from_secs(30), 64, |o| {
-        o.bind = "[::1]:0".parse().unwrap()
-    });
-    dir.members.lock().unwrap().insert(a.id);
-    let conn = raw_connect_via(&a, &Arc::new(Identity::generate()), "::1").await;
-    assert!(conn.close_reason().is_none());
-}
-
-#[tokio::test]
 async fn busy_guests_are_closed_after_a_while() {
     let dir = cluster();
     let a = strict_with(&dir, Duration::from_secs(1), 64, |o| {
@@ -751,29 +766,6 @@ async fn an_undeliverable_forward_tries_the_next_relay() {
     assert!(String::from_utf8(r).unwrap().ends_with(": x"));
 }
 
-#[tokio::test]
-async fn join_errors_say_whether_the_request_was_sent() {
-    use cheesecloth_net::CallError;
-    let (dir, [a]) = members();
-    let outsider = node(&dir);
-    let dead = TokenPeer {
-        node_id: a.id,
-        addrs: vec!["127.0.0.1:9".parse().unwrap()],
-    };
-    let e = outsider.net.join(CLUSTER, &dead, b"x").await.unwrap_err();
-    assert!(matches!(e, CallError::NotSent(_)), "{e:#}");
-    // Wrong cluster ID is refused even for joins.
-    let e = outsider
-        .net
-        .join(ClusterId([1; 32]), &peer_of(&a), b"x")
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(e, CallError::Remote(ref m) if m.contains("wrong cluster")),
-        "{e:#}"
-    );
-}
-
 // ------------------------------------------------- errors and edge cases
 
 #[tokio::test]
@@ -804,52 +796,6 @@ async fn nothing_is_sent_outside_a_cluster() {
             .await
             .is_err()
     );
-}
-
-#[tokio::test]
-async fn requests_time_out() {
-    let (_dir, [a, b]) = members();
-    let e = a
-        .net
-        .request(b.id, 95, vec![], Duration::from_millis(200))
-        .await
-        .unwrap_err();
-    assert!(e.to_string().contains("timed out"), "{e:#}");
-}
-
-#[tokio::test]
-async fn soft_state_is_only_pushed_on_live_connections() {
-    let (_dir, [a, b]) = members();
-    let e = a.net.push_state(b.id, b"x").await.unwrap_err();
-    assert!(e.to_string().contains("not connected"), "{e:#}");
-}
-
-#[tokio::test]
-async fn a_relay_passes_on_the_destinations_refusal() {
-    let (_dir, _relay, n1, n2) = relayed().await;
-    let e = n1.net.request(n2.id, 99, vec![], T).await.unwrap_err();
-    assert!(e.to_string().contains("refused"), "{e:#}");
-    // Service 97 drops n1's connection to n2 (there is none) and answers
-    // late, but through a relay the answer still arrives.
-    let r = n1.net.request(n2.id, 97, vec![], T).await.unwrap();
-    assert_eq!(r, b"too late");
-}
-
-#[tokio::test]
-async fn a_relay_refuses_to_forward_a_message_to_its_sender() {
-    let (_dir, relay, n1, _n2) = relayed().await;
-    for synchronized in [false, true] {
-        let error = n1
-            .net
-            .forward_via(relay.id, n1.id, 5, b"me".to_vec(), synchronized)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, cheesecloth_net::CallError::NotSent(_)),
-            "{error:#}"
-        );
-        assert!(format!("{error:#}").contains("to its sender"), "{error:#}");
-    }
 }
 
 /// Waits up to 10 s for `count` to reach `n`, then checks that it stays
@@ -975,14 +921,10 @@ async fn relays_that_cant_deliver_leave_no_route() {
         .await
         .unwrap_err();
     assert!(format!("{e:#}").contains("not a member"), "{e:#}");
-}
 
-#[tokio::test]
-async fn an_unreachable_relay_is_not_sent_anything() {
-    let dir = cluster();
-    let (n1, n2) = (node(&dir), node(&dir));
+    // A relay that can't be reached is not sent anything.
     let gone = NodeId([8; 32]);
-    dir.members.lock().unwrap().extend([n1.id, n2.id, gone]);
+    dir.members.lock().unwrap().insert(gone);
     let e = n1
         .net
         .forward_via(gone, n2.id, 5, vec![], false)
@@ -1002,33 +944,27 @@ async fn raw_request(conn: &quinn::Connection, kind: u8, body: &[u8]) -> Result<
 }
 
 #[tokio::test]
-async fn members_only_streams_refuse_guests() {
-    let (_dir, [a]) = members();
-    let conn = raw_connect(&a, &Arc::new(Identity::generate())).await;
-    for kind in [1, 3, 5, 6] {
-        let e = raw_request(&conn, kind, b"").await.unwrap_err();
-        assert!(e.contains("not a member"), "kind {kind}: {e}");
-    }
-}
-
-#[tokio::test]
-async fn malformed_member_requests_are_refused() {
+async fn raw_streams_refuse_guests_and_malformed_requests() {
     let dir = cluster();
     let a = node(&dir);
     let m = Arc::new(Identity::generate());
     dir.members.lock().unwrap().extend([a.id, m.node_id()]);
-    let conn = raw_connect(&a, &m).await;
+    let guest = raw_connect(&a, &Arc::new(Identity::generate())).await;
+    let member = raw_connect(&a, &m).await;
     for kind in [1, 3, 5, 6] {
+        // Members-only streams refuse guests.
+        let e = raw_request(&guest, kind, b"").await.unwrap_err();
+        assert!(e.contains("not a member"), "kind {kind}: {e}");
         assert!(
-            raw_request(&conn, kind, &[0xff; 3]).await.is_err(),
+            raw_request(&member, kind, &[0xff; 3]).await.is_err(),
             "kind {kind}"
         );
     }
     // State is one-way only.
-    let e = raw_request(&conn, 2, b"").await.unwrap_err();
+    let e = raw_request(&member, 2, b"").await.unwrap_err();
     assert!(e.contains("unexpected stream kind"), "{e}");
     // So is an unknown stream kind.
-    assert!(raw_request(&conn, 9, b"").await.is_err());
+    assert!(raw_request(&member, 9, b"").await.is_err());
 }
 
 #[tokio::test]
@@ -1065,6 +1001,14 @@ async fn binding_dual_stack_and_to_a_taken_port() {
         let e = format!("{e:#}");
         assert!(e.contains(&format!("binding [::]:{port}")), "{e}");
     }
+
+    // A node can bind one IPv6 address.
+    let b = strict_with(&dir, Duration::from_secs(30), 64, |o| {
+        o.bind = "[::1]:0".parse().unwrap()
+    });
+    dir.members.lock().unwrap().insert(b.id);
+    let conn = raw_connect_via(&b, &Arc::new(Identity::generate()), "::1").await;
+    assert!(conn.close_reason().is_none());
 }
 
 #[tokio::test]

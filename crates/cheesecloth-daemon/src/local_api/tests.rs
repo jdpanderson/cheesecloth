@@ -35,18 +35,6 @@ async fn queued(d: &Daemon, n: usize) {
 }
 
 #[tokio::test]
-async fn stop_is_answered_after_shutdown_and_ends_serve() {
-    let (d, _dir) = crate::testing::daemon("api-stop-request", crate::RelayMode::Never).await;
-    let (server, socket) = serve(&d).await;
-    let answer: serde_json::Value = within(crate::api::call(&socket, &ApiRequest::Stop))
-        .await
-        .unwrap();
-    assert!(answer.is_null());
-    assert!(matches!(&*d.phase.read(), Phase::Stopped));
-    within(server).await.unwrap().unwrap();
-}
-
-#[tokio::test]
 async fn every_stop_request_is_answered() {
     let (d, _dir) = crate::testing::daemon("api-stop-twice", crate::RelayMode::Never).await;
     let (server, socket) = serve(&d).await;
@@ -70,47 +58,39 @@ async fn every_stop_request_is_answered() {
     within(server).await.unwrap().unwrap();
 }
 
+/// A stop answers after the requests before it on its connection, then
+/// ends the connection and `serve`. Once the API work has stopped (as in
+/// shutdown, before the listener stops), other requests get an error.
 #[tokio::test]
-async fn other_requests_during_shutdown_get_an_error() {
-    let (d, _dir) = crate::testing::daemon("api-stopping", crate::RelayMode::Never).await;
-    let (server, socket) = serve(&d).await;
-    // As in shutdown: the API work has stopped, the listener has not.
-    d.api_work.stop().await;
-    let client = ipc::connect(&socket).await.unwrap();
-    let (read, mut write) = tokio::io::split(client);
-    let mut lines = BufReader::new(read).lines();
-    write
-        .write_all(b"{\"cmd\":\"status\"}\n{\"cmd\":\"stop\"}\n")
-        .await
-        .unwrap();
-    let status = within(lines.next_line()).await.unwrap().unwrap();
-    assert_eq!(code_of(&status), "shutting_down", "{status}");
-    assert_eq!(
-        within(lines.next_line()).await.unwrap().unwrap(),
-        "{\"ok\":null}"
-    );
-    within(server).await.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn stop_follows_other_requests_on_one_connection() {
-    let (d, _dir) = crate::testing::daemon("api-stop-after", crate::RelayMode::Never).await;
-    let (server, socket) = serve(&d).await;
-    let client = ipc::connect(&socket).await.unwrap();
-    let (read, mut write) = tokio::io::split(client);
-    let mut lines = BufReader::new(read).lines();
-    write
-        .write_all(b"{\"cmd\":\"status\"}\n{\"cmd\":\"stop\"}\n")
-        .await
-        .unwrap();
-    let status = within(lines.next_line()).await.unwrap().unwrap();
-    assert!(status.starts_with("{\"ok\":{"), "{status}");
-    assert_eq!(
-        within(lines.next_line()).await.unwrap().unwrap(),
-        "{\"ok\":null}"
-    );
-    assert!(within(lines.next_line()).await.unwrap().is_none());
-    within(server).await.unwrap().unwrap();
+async fn stop_follows_other_requests_on_one_connection_and_ends_serve() {
+    for stopping in [false, true] {
+        let name = format!("api-stop-after-{stopping}");
+        let (d, _dir) = crate::testing::daemon(&name, crate::RelayMode::Never).await;
+        let (server, socket) = serve(&d).await;
+        if stopping {
+            d.api_work.stop().await;
+        }
+        let client = ipc::connect(&socket).await.unwrap();
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        write
+            .write_all(b"{\"cmd\":\"status\"}\n{\"cmd\":\"stop\"}\n")
+            .await
+            .unwrap();
+        let status = within(lines.next_line()).await.unwrap().unwrap();
+        if stopping {
+            assert_eq!(code_of(&status), "shutting_down", "{status}");
+        } else {
+            assert!(status.starts_with("{\"ok\":{"), "{status}");
+        }
+        assert_eq!(
+            within(lines.next_line()).await.unwrap().unwrap(),
+            "{\"ok\":null}"
+        );
+        assert!(within(lines.next_line()).await.unwrap().is_none());
+        within(server).await.unwrap().unwrap();
+        assert!(matches!(&*d.phase.read(), Phase::Stopped));
+    }
 }
 
 #[tokio::test]
@@ -148,115 +128,89 @@ async fn answer_code(d: &Arc<Daemon>, req: ApiRequest) -> Option<ErrorCode> {
     }
 }
 
-#[tokio::test]
-async fn a_bad_line_is_an_invalid_request() {
-    let (d, _dir) = crate::testing::daemon("api-bad-line", crate::RelayMode::Never).await;
-    let (mut lines, mut write) = connect_with(&d, Access::Full);
-    write
-        .write_all(b"not json\n{\"cmd\":\"fly\"}\n")
-        .await
-        .unwrap();
-    for _ in 0..2 {
-        let line = within(lines.next_line()).await.unwrap().unwrap();
-        assert_eq!(code_of(&line), "invalid_request", "{line}");
+/// Checks that each request in `cases` is refused with its code.
+async fn assert_codes(d: &Arc<Daemon>, cases: impl IntoIterator<Item = (ApiRequest, ErrorCode)>) {
+    for (req, code) in cases {
+        assert_eq!(answer_code(d, req.clone()).await, Some(code), "{req:?}");
     }
-    d.shutdown().await;
 }
 
 #[tokio::test]
-async fn requests_that_need_a_cluster_say_so() {
-    let (d, _dir) = crate::testing::daemon("api-no-cluster", crate::RelayMode::Never).await;
-    for req in [
+async fn refused_requests_get_the_code_of_the_refusal() {
+    let (d, _dir) = crate::testing::daemon("api-codes", crate::RelayMode::Never).await;
+    let not_in_cluster = [
         ApiRequest::Peers,
         ApiRequest::Invite {
             permissions: Permissions::ALL,
         },
         ApiRequest::Pending,
         ApiRequest::ConfigGet,
-    ] {
-        assert_eq!(
-            answer_code(&d, req.clone()).await,
-            Some(ErrorCode::NotInCluster),
-            "{req:?}"
-        );
-    }
+    ];
     let token = ApiRequest::Join {
         token: "not a token".into(),
     };
-    assert_eq!(answer_code(&d, token).await, Some(ErrorCode::InvalidToken));
-    d.shutdown().await;
-}
+    assert_codes(
+        &d,
+        not_in_cluster
+            .map(|req| (req, ErrorCode::NotInCluster))
+            .into_iter()
+            .chain([
+                (token, ErrorCode::InvalidToken),
+                // A stop needs a connection to answer on.
+                (ApiRequest::Stop, ErrorCode::InvalidRequest),
+            ]),
+    )
+    .await;
+    assert!(d.stop_requests.lock().is_empty());
 
-#[tokio::test]
-async fn a_member_gets_codes_for_its_requests() {
-    let (d, _dir) = crate::testing::daemon("api-member-codes", crate::RelayMode::Never).await;
     let init = ApiRequest::Init {
         strict_security: false,
         ipv4_range: None,
     };
     assert_eq!(answer_code(&d, init.clone()).await, None);
-    assert_eq!(
-        answer_code(&d, init).await,
-        Some(ErrorCode::AlreadyInCluster)
-    );
-    let cases = [
-        (
-            ApiRequest::Remove { node: "zz".into() },
-            ErrorCode::NoSuchMember,
-        ),
-        (
-            ApiRequest::Remove {
-                node: d.node_id().to_string(),
-            },
-            ErrorCode::RemoveSelf,
-        ),
-        (
-            ApiRequest::ConfigSet {
-                key: "acceptors".into(),
-                value: "many".into(),
-            },
-            ErrorCode::InvalidSetting,
-        ),
-        (
-            ApiRequest::ConfigSet {
-                key: "colour".into(),
-                value: "blue".into(),
-            },
-            ErrorCode::InvalidSetting,
-        ),
-        (
-            ApiRequest::ConfigSet {
-                key: "approvals_required".into(),
-                value: "-1".into(),
-            },
-            ErrorCode::InvalidSetting,
-        ),
-        // The ranges are shown by `config get`, but can't be set.
-        (
-            ApiRequest::ConfigSet {
-                key: "ipv4_range".into(),
-                value: "10.0.0.0/8".into(),
-            },
-            ErrorCode::InvalidSetting,
-        ),
-        (
-            ApiRequest::ConfigSet {
-                key: "ipv6_prefix".into(),
-                value: "fd00::/64".into(),
-            },
-            ErrorCode::InvalidSetting,
-        ),
-        // From the cluster's own refusal (`CommandError`).
-        (
-            ApiRequest::Approve {
-                proposal: cheesecloth_core::ProposalId::default(),
-            },
-            ErrorCode::NoSuchProposal,
-        ),
-    ];
-    for (req, code) in cases {
-        assert_eq!(answer_code(&d, req.clone()).await, Some(code), "{req:?}");
-    }
+    let config_set = |key: &str, value: &str| ApiRequest::ConfigSet {
+        key: key.into(),
+        value: value.into(),
+    };
+    assert_codes(
+        &d,
+        [
+            (init, ErrorCode::AlreadyInCluster),
+            (
+                ApiRequest::Remove { node: "zz".into() },
+                ErrorCode::NoSuchMember,
+            ),
+            (
+                ApiRequest::Remove {
+                    node: d.node_id().to_string(),
+                },
+                ErrorCode::RemoveSelf,
+            ),
+            (config_set("acceptors", "many"), ErrorCode::InvalidSetting),
+            (config_set("colour", "blue"), ErrorCode::InvalidSetting),
+            (
+                config_set("approvals_required", "-1"),
+                ErrorCode::InvalidSetting,
+            ),
+            // The ranges are shown by `config get`, but can't be set.
+            (
+                config_set("ipv4_range", "10.0.0.0/8"),
+                ErrorCode::InvalidSetting,
+            ),
+            (
+                config_set("ipv6_prefix", "fd00::/64"),
+                ErrorCode::InvalidSetting,
+            ),
+            // From the cluster's own refusal (`CommandError`).
+            (
+                ApiRequest::Approve {
+                    proposal: cheesecloth_core::ProposalId::default(),
+                },
+                ErrorCode::NoSuchProposal,
+            ),
+        ],
+    )
+    .await;
     // This node's own row has a path state for programs.
     let ApiResponse::Ok(peers) = d.handle_api(ApiRequest::Peers).await else {
         panic!("peers failed");
@@ -281,23 +235,20 @@ fn connect_with(
 }
 
 #[tokio::test]
-async fn a_refused_client_gets_the_reason_and_nothing_more() {
-    let (d, _dir) = crate::testing::daemon("api-refused", crate::RelayMode::Never).await;
-    let refusal = ApiError::new(ErrorCode::PermissionDenied, "not you");
-    let (mut lines, mut write) = connect_with(&d, Access::Refused(refusal));
-    // The request is not read: the answer is the refusal, then the end.
-    let _ = write.write_all(b"{\"cmd\":\"status\"}\n").await;
-    assert_eq!(
-        within(lines.next_line()).await.unwrap().unwrap(),
-        r#"{"err":{"code":"permission_denied","message":"not you"}}"#
-    );
-    assert!(within(lines.next_line()).await.unwrap().is_none());
-    d.shutdown().await;
-}
+async fn a_connection_is_served_as_its_access_allows() {
+    let (d, _dir) = crate::testing::daemon("api-access", crate::RelayMode::Never).await;
+    // A bad line is an invalid request.
+    let (mut lines, mut write) = connect_with(&d, Access::Full);
+    write
+        .write_all(b"not json\n{\"cmd\":\"fly\"}\n")
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let line = within(lines.next_line()).await.unwrap().unwrap();
+        assert_eq!(code_of(&line), "invalid_request", "{line}");
+    }
 
-#[tokio::test]
-async fn an_operator_may_do_all_but_stop() {
-    let (d, _dir) = crate::testing::daemon("api-operator", crate::RelayMode::Never).await;
+    // An operator may do all but stop.
     let (mut lines, mut write) = connect_with(&d, Access::Operator);
     write
         .write_all(b"{\"cmd\":\"status\"}\n{\"cmd\":\"stop\"}\n{\"cmd\":\"hello\"}\n")
@@ -311,16 +262,16 @@ async fn an_operator_may_do_all_but_stop() {
     // The connection still serves requests after the refused stop.
     let hello = within(lines.next_line()).await.unwrap().unwrap();
     assert!(hello.contains("\"api\":"), "{hello}");
-    d.shutdown().await;
-}
 
-#[tokio::test]
-async fn handle_api_refuses_stop_without_a_connection() {
-    let (d, _dir) = crate::testing::daemon("api-stop-direct", crate::RelayMode::Never).await;
-    assert!(matches!(
-        d.handle_api(ApiRequest::Stop).await,
-        ApiResponse::Err(e) if e.code == ErrorCode::InvalidRequest
-    ));
-    assert!(d.stop_requests.lock().is_empty());
+    // A refused client gets the reason and nothing more: the request is
+    // not read.
+    let refusal = ApiError::new(ErrorCode::PermissionDenied, "not you");
+    let (mut lines, mut write) = connect_with(&d, Access::Refused(refusal));
+    let _ = write.write_all(b"{\"cmd\":\"status\"}\n").await;
+    assert_eq!(
+        within(lines.next_line()).await.unwrap().unwrap(),
+        r#"{"err":{"code":"permission_denied","message":"not you"}}"#
+    );
+    assert!(within(lines.next_line()).await.unwrap().is_none());
     d.shutdown().await;
 }

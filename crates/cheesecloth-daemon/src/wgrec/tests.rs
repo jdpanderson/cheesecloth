@@ -284,27 +284,13 @@ async fn failed_interface_cleanup_is_reported_retained_and_retryable() {
     }
 }
 
+/// A stop request whose shutdown can't remove the interface is answered
+/// with the error. The daemon keeps its membership and the cleanup, which
+/// the next shutdown retries.
 #[tokio::test]
-async fn failed_shutdown_cleanup_retains_membership_and_can_be_retried() {
+async fn failed_shutdown_cleanup_is_reported_retains_membership_and_can_be_retried() {
     use std::sync::atomic::Ordering::SeqCst;
     let (d, _dir, node, flaky) = failing_cleanup("shutdown-cleanup").await;
-    d.shutdown().await;
-    assert!(node.wg.lock().backend.is_some());
-    assert!(!d.files.load_cleanup().unwrap().unwrap().forget_cluster);
-    assert!(d.files.load_cluster().unwrap().is_some());
-    flaky.fail_down.store(false, SeqCst);
-    d.shutdown().await;
-    assert!(node.wg.lock().backend.is_none());
-    assert!(d.files.load_cleanup().unwrap().is_none());
-    assert!(d.files.load_cluster().unwrap().is_some());
-    let restarted = crate::testing::restart(&d).await;
-    assert_eq!(restarted.node().unwrap().cluster_id, node.cluster_id);
-    restarted.shutdown().await;
-}
-
-#[tokio::test]
-async fn stop_reports_failed_shutdown_cleanup() {
-    let (d, _dir, _node, _flaky) = failing_cleanup("stop-cleanup").await;
     let (server, socket) = crate::testing::serve(&d).await;
     let stop = crate::api::call::<serde_json::Value>(&socket, &crate::api::ApiRequest::Stop);
     let err = tokio::time::timeout(std::time::Duration::from_secs(5), stop)
@@ -316,6 +302,17 @@ async fn stop_reports_failed_shutdown_cleanup() {
         "{err:#}"
     );
     server.await.unwrap().unwrap();
+    assert!(node.wg.lock().backend.is_some());
+    assert!(!d.files.load_cleanup().unwrap().unwrap().forget_cluster);
+    assert!(d.files.load_cluster().unwrap().is_some());
+    flaky.fail_down.store(false, SeqCst);
+    d.shutdown().await;
+    assert!(node.wg.lock().backend.is_none());
+    assert!(d.files.load_cleanup().unwrap().is_none());
+    assert!(d.files.load_cluster().unwrap().is_some());
+    let restarted = crate::testing::restart(&d).await;
+    assert_eq!(restarted.node().unwrap().cluster_id, node.cluster_id);
+    restarted.shutdown().await;
 }
 
 #[tokio::test]
@@ -934,6 +931,12 @@ async fn repeated_failures_retry_slowly() {
 async fn the_responder_answers_offers_and_go() {
     let h = behind_nat().await;
     let (r, p) = (h.peers[0].id(), h.peers[1].id());
+    // To offer a punch itself, a node needs a relay connected to both.
+    let e = start_punch(&h.node, p, sa(MY_NAT), sa(P_NAT))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("no relay connected"), "{e:#}");
+
     let offer = |id| PunchMessage::Offer {
         id,
         initiator: sa(P_NAT),
@@ -974,16 +977,6 @@ async fn the_responder_answers_offers_and_go() {
         handle_punch(&h.node, p, PunchMessage::Go { id: 7 }).await,
         PunchReply::Done
     ));
-}
-
-#[tokio::test]
-async fn a_punch_needs_a_relay_connected_to_both() {
-    let h = behind_nat().await;
-    let p = h.peers[1].id();
-    let e = start_punch(&h.node, p, sa(MY_NAT), sa(P_NAT))
-        .await
-        .unwrap_err();
-    assert!(e.to_string().contains("no relay connected"), "{e:#}");
 }
 
 #[cfg(target_os = "macos")]

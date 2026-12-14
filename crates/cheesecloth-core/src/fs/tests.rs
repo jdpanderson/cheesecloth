@@ -24,21 +24,17 @@ fn a_key_is_made_once_and_then_read() {
 }
 
 #[test]
-fn create_private_dir_makes_parents_and_can_run_again() {
+fn create_private_dir_makes_parents_runs_again_and_refuses_a_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a/b");
     create_private_dir(&path).unwrap();
     assert!(path.is_dir());
     create_private_dir(&path).unwrap();
     assert!(path.is_dir());
-}
-
-#[test]
-fn create_private_dir_refuses_a_file_in_the_way() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("file");
-    std::fs::write(&path, b"x").unwrap();
-    assert!(create_private_dir(&path).is_err());
+    // A file in the way.
+    let file = dir.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    assert!(create_private_dir(&file).is_err());
 }
 
 #[test]

@@ -149,16 +149,66 @@ async fn failed_cancellation_preserves_the_attempt_and_can_be_retried() {
 }
 
 #[tokio::test]
-async fn invalid_or_unsaved_admission_keeps_the_join_pending_for_retry() {
-    let (d, _dir) = daemon("admission-io", RelayMode::Never).await;
+async fn an_admission_that_fails_keeps_the_join_pending_for_retry() {
+    let (d, _dir) = daemon("admission", RelayMode::Never).await;
     let (cluster, reply) = admission(&d).await;
     let attempt = pending(&d, cluster);
-    let mut invalid = reply.clone();
-    if let JoinReply::Joined { cluster_id, .. } = &mut invalid {
-        *cluster_id = ClusterId([9; 32]);
+    let with = |change: &dyn Fn(&mut ClusterId, &mut Chosen, &mut proof::Certificate)| {
+        let mut changed = reply.clone();
+        let JoinReply::Joined {
+            cluster_id,
+            state,
+            cert,
+            ..
+        } = &mut changed
+        else {
+            unreachable!();
+        };
+        change(cluster_id, state, cert);
+        changed
+    };
+    // Three valid signatures still cannot create a protected configuration
+    // with fewer than four voters.
+    let others = [
+        cheesecloth_core::Identity::generate(),
+        cheesecloth_core::Identity::generate(),
+    ];
+    let too_few = with(&|_, state, cert| {
+        state.value.config.protected = true;
+        let more = others.iter().map(|id| id.node_id());
+        state.value.config.acceptors.extend(more);
+        let signers = [&*d.identity, &others[0], &others[1]];
+        let ballot = state.ballot.clone().unwrap();
+        let header = proof::Header::of(cluster, &state.value);
+        *cert = crate::testing::certificate(&signers, header, ballot, false);
+    });
+    // Verification alone does not prove that a value was accepted.
+    let verified_only = with(&|_, state, cert| {
+        let ballot = state.ballot.clone().unwrap();
+        let header = proof::Header::of(cluster, &state.value);
+        *cert = proof::Certificate::sign_verified(&d.identity, header, ballot);
+    });
+    let invalid = [
+        (
+            with(&|cluster_id, _, _| *cluster_id = ClusterId([9; 32])),
+            "joined an unexpected cluster",
+        ),
+        (too_few, "invalid voter configuration"),
+        (verified_only, "certificate phase or configuration mismatch"),
+    ];
+    let still_pending = || {
+        assert!(d.is_pending(&attempt));
+        assert!(d.files.load_cluster().unwrap().unwrap().pending.is_some());
+    };
+    for (invalid, expected) in invalid {
+        let error = d
+            .pending_reply(cluster, &attempt, invalid)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        still_pending();
+        assert!(!crate::testing::has_acceptor(&d.files), "{expected}");
     }
-    assert!(d.pending_reply(cluster, &attempt, invalid).await.is_err());
-    assert!(d.is_pending(&attempt));
     // Failing admission must not delete the saved pending attempt first. A
     // directory in place of the transitions file makes admission fail.
     std::fs::create_dir(d.files.transitions()).unwrap();
@@ -167,64 +217,8 @@ async fn invalid_or_unsaved_admission_keeps_the_join_pending_for_retry() {
             .await
             .is_err()
     );
-    assert!(d.is_pending(&attempt));
-    assert!(d.files.load_cluster().unwrap().unwrap().pending.is_some());
+    still_pending();
     std::fs::remove_dir(d.files.transitions()).unwrap();
-    assert!(d.pending_reply(cluster, &attempt, reply).await.unwrap());
-    assert!(d.node().is_some());
-    d.shutdown().await;
-}
-
-#[tokio::test]
-async fn joining_requires_acceptance_in_a_valid_configuration() {
-    let (d, _dir) = daemon("admission-proof", RelayMode::Never).await;
-    let (cluster, reply) = admission(&d).await;
-    let attempt = pending(&d, cluster);
-    for invalid_config in [false, true] {
-        let mut invalid = reply.clone();
-        let JoinReply::Joined { state, cert, .. } = &mut invalid else {
-            unreachable!();
-        };
-        let ballot = state.ballot.clone().unwrap();
-        let expected = if invalid_config {
-            // Three valid signatures still cannot create a protected
-            // configuration with fewer than four voters.
-            let others = [
-                cheesecloth_core::Identity::generate(),
-                cheesecloth_core::Identity::generate(),
-            ];
-            state.value.config.protected = true;
-            state
-                .value
-                .config
-                .acceptors
-                .extend(others.iter().map(|id| id.node_id()));
-            let signers = [&*d.identity, &others[0], &others[1]];
-            **cert = crate::testing::certificate(
-                &signers,
-                proof::Header::of(cluster, &state.value),
-                ballot.clone(),
-                false,
-            );
-            "invalid voter configuration"
-        } else {
-            // Verification alone does not prove that a value was accepted.
-            **cert = proof::Certificate::sign_verified(
-                &d.identity,
-                proof::Header::of(cluster, &state.value),
-                ballot,
-            );
-            "certificate phase or configuration mismatch"
-        };
-        let error = d
-            .pending_reply(cluster, &attempt, invalid)
-            .await
-            .unwrap_err();
-        assert!(format!("{error:#}").contains(expected), "{error:#}");
-        assert!(d.is_pending(&attempt));
-        assert!(d.files.load_cluster().unwrap().unwrap().pending.is_some());
-        assert!(!crate::testing::has_acceptor(&d.files));
-    }
     assert!(d.pending_reply(cluster, &attempt, reply).await.unwrap());
     assert!(d.node().is_some());
     d.shutdown().await;

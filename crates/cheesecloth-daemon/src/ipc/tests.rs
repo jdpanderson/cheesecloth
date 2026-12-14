@@ -99,16 +99,43 @@ mod unix {
     }
 
     #[tokio::test]
-    async fn the_daemons_own_user_may_do_everything() {
-        assert_eq!(access_as(effective_uid(), None).await, Access::Full);
-    }
-
-    #[tokio::test]
-    async fn without_a_group_others_are_refused() {
-        let Access::Refused(why) = access_as(someone_else(), None).await else {
-            panic!("allowed");
+    async fn the_gate_gives_access_by_user_and_group() {
+        let group = |name: &str, gid| {
+            Some(Group {
+                name: name.into(),
+                gid,
+            })
         };
-        assert_eq!(why.code, ErrorCode::PermissionDenied);
+        // The daemon's own user may do everything.
+        assert_eq!(access_as(effective_uid(), None).await, Access::Full);
+        // Members of the API group are operators, whether it is their
+        // primary group or a supplementary one.
+        let supplementary = supplementary_gids();
+        assert!(
+            !supplementary.is_empty(),
+            "these tests need a user with a supplementary group"
+        );
+        for gid in std::iter::once(effective_gid()).chain(supplementary) {
+            assert_eq!(
+                access_as(someone_else(), group("api", gid)).await,
+                Access::Operator,
+                "gid {gid}"
+            );
+        }
+        // Others are refused, without a group or outside it. No user is in
+        // a group with this gid.
+        for group in [None, group("nobody-here", 3_999_999_999)] {
+            let name = group.as_ref().map(|g| g.name.clone());
+            let Access::Refused(why) = access_as(someone_else(), group).await else {
+                panic!("allowed");
+            };
+            assert_eq!(why.code, ErrorCode::PermissionDenied);
+            // The message names the group, so a person knows what to ask
+            // for.
+            if let Some(name) = name {
+                assert!(why.message.contains(&name), "{why}");
+            }
+        }
     }
 
     /// This process's supplementary groups: not its primary group.
@@ -121,53 +148,6 @@ mod unix {
         gids.truncate(n as usize);
         gids.retain(|&g| g != effective_gid());
         gids
-    }
-
-    #[tokio::test]
-    async fn members_of_a_supplementary_group_are_operators() {
-        let gids = supplementary_gids();
-        assert!(
-            !gids.is_empty(),
-            "these tests need a user with a supplementary group"
-        );
-        for gid in gids {
-            let group = Group {
-                name: "supplementary".into(),
-                gid,
-            };
-            assert_eq!(
-                access_as(someone_else(), Some(group)).await,
-                Access::Operator,
-                "gid {gid}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn members_of_the_primary_group_are_operators() {
-        let group = Group {
-            name: "mine".into(),
-            gid: effective_gid(),
-        };
-        assert_eq!(
-            access_as(someone_else(), Some(group)).await,
-            Access::Operator
-        );
-    }
-
-    #[tokio::test]
-    async fn others_are_refused_and_told_the_group() {
-        // No user is in a group with this gid.
-        let group = Group {
-            name: "nobody-here".into(),
-            gid: 3_999_999_999,
-        };
-        let Access::Refused(why) = access_as(someone_else(), Some(group)).await else {
-            panic!("allowed");
-        };
-        assert_eq!(why.code, ErrorCode::PermissionDenied);
-        // The message names the group, so a person knows what to ask for.
-        assert!(why.message.contains("nobody-here"), "{why}");
     }
 
     #[test]

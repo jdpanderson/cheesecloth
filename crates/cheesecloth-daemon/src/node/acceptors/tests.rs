@@ -9,17 +9,22 @@ fn set(v: &[u8]) -> BTreeSet<NodeId> {
     v.iter().map(|n| id(*n)).collect()
 }
 
-/// A state with members 1..=n and the given `acceptors` setting. Only
-/// the member IDs matter to `choose`.
-fn state(n: u8, setting: u8) -> ClusterState {
+/// A state with `members` and the given `acceptors` setting. Only the
+/// member IDs matter to `choose`.
+fn state_of(members: &[u8], setting: u8) -> ClusterState {
     let mut st = ClusterState::default();
     let mut settings = Settings::new("100.64.0.0/24".parse().unwrap());
     settings.acceptors = setting;
     st.settings = Some(settings);
-    for i in 1..=n {
-        st.members.insert(id(i), member(i));
+    for i in members {
+        st.members.insert(id(*i), member(*i));
     }
     st
+}
+
+/// A state with members 1..=n and the given `acceptors` setting.
+fn state(n: u8, setting: u8) -> ClusterState {
+    state_of(&(1..=n).collect::<Vec<_>>(), setting)
 }
 
 fn member(i: u8) -> Member {
@@ -32,7 +37,6 @@ const PRESENT: Candidate = Candidate {
     absent: false,
 };
 
-/// A configuration of `acceptors` that is not protected.
 #[test]
 fn the_buffer_limit_is_the_reserve_of_a_full_relaxed_configuration() {
     let n = usize::from(MAX_ACCEPTORS);
@@ -45,6 +49,7 @@ fn the_buffer_limit_is_the_reserve_of_a_full_relaxed_configuration() {
     assert!(n - pnyx::quorum(n, true) < usize::from(cheesecloth_core::state::MAX_BUFFER_NODES));
 }
 
+/// A configuration of `acceptors` that is not protected.
 fn relaxed(acceptors: BTreeSet<NodeId>) -> pnyx::Config<NodeId> {
     pnyx::Config {
         number: 1,
@@ -53,67 +58,167 @@ fn relaxed(acceptors: BTreeSet<NodeId>) -> pnyx::Config<NodeId> {
     }
 }
 
-#[test]
-fn grows_to_the_target_including_two() {
-    let st = state(3, 3);
-    assert_eq!(choose(&set(&[1]), &st, |_| PRESENT), set(&[1, 2, 3]));
-    // A member that isn't present isn't added, such as one that hasn't
-    // connected since its join was approved. It is added once present.
-    let f = |n: &NodeId| Candidate {
-        present: *n != id(3),
-        ..PRESENT
-    };
-    assert_eq!(choose(&set(&[1]), &st, f), set(&[1, 2]));
-    assert_eq!(choose(&set(&[1, 2]), &st, |_| PRESENT), set(&[1, 2, 3]));
-    // Two members: one acceptor.
-    assert_eq!(choose(&set(&[1]), &state(2, 3), |_| PRESENT), set(&[1, 2]));
+/// A case of `choose`: from `current`, with `members` and the `acceptors`
+/// setting, where `relays` are relays, `down` aren't present, and `absent`
+/// have been gone long enough to be replaced.
+#[derive(Default)]
+struct Choice {
+    what: &'static str,
+    members: &'static [u8],
+    setting: u8,
+    current: &'static [u8],
+    relays: &'static [u8],
+    down: &'static [u8],
+    absent: &'static [u8],
+    chosen: &'static [u8],
 }
 
 #[test]
-fn relays_are_added_first() {
-    let st = state(5, 3);
-    let f = |n: &NodeId| Candidate {
-        relay: *n == id(4) || *n == id(5),
-        ..PRESENT
-    };
-    assert_eq!(choose(&set(&[1]), &st, f), set(&[1, 4, 5]));
-}
-
-#[test]
-fn removed_and_absent_acceptors_are_replaced() {
-    // 3 was removed from the members.
-    let mut st = state(4, 3);
-    st.members.remove(&id(3));
-    assert_eq!(choose(&set(&[1, 2, 3]), &st, |_| PRESENT), set(&[1, 2, 4]));
-
-    // 2 is absent; 4 is present, so it takes 2's place.
-    let st = state(4, 3);
-    let f = |n: &NodeId| Candidate {
-        absent: *n == id(2),
-        present: *n != id(2),
-        ..PRESENT
-    };
-    assert_eq!(choose(&set(&[1, 2, 3]), &st, f), set(&[1, 3, 4]));
-
-    // 4 isn't present either, so no member can take 2's place: the set
-    // shrinks to 1 and 3. The same happens when there is no other member.
-    let g = |n: &NodeId| Candidate {
-        present: *n != id(2) && *n != id(4),
-        ..f(n)
-    };
-    assert_eq!(choose(&set(&[1, 2, 3]), &st, g), set(&[1, 3]));
-    let st = state(3, 3);
-    assert_eq!(choose(&set(&[1, 2, 3]), &st, f), set(&[1, 3]));
-}
-
-#[test]
-fn a_lower_setting_shrinks_the_set() {
-    let st = state(5, 1);
-    let f = |n: &NodeId| Candidate {
-        relay: *n == id(3),
-        ..PRESENT
-    };
-    assert_eq!(choose(&set(&[1, 2, 3]), &st, f), set(&[3]));
+fn choose_keeps_present_voters_and_fills_up_to_the_setting() {
+    let cases = [
+        Choice {
+            what: "grows to the target",
+            members: &[1, 2, 3],
+            setting: 3,
+            current: &[1],
+            chosen: &[1, 2, 3],
+            ..Choice::default()
+        },
+        // Such as one that hasn't connected since its join was approved.
+        Choice {
+            what: "a member that isn't present isn't added",
+            members: &[1, 2, 3],
+            setting: 3,
+            current: &[1],
+            down: &[3],
+            chosen: &[1, 2],
+            ..Choice::default()
+        },
+        Choice {
+            what: "a member is added once present",
+            members: &[1, 2, 3],
+            setting: 3,
+            current: &[1, 2],
+            chosen: &[1, 2, 3],
+            ..Choice::default()
+        },
+        Choice {
+            what: "two members are both acceptors",
+            members: &[1, 2],
+            setting: 3,
+            current: &[1],
+            chosen: &[1, 2],
+            ..Choice::default()
+        },
+        Choice {
+            what: "relays are added first",
+            members: &[1, 2, 3, 4, 5],
+            setting: 3,
+            current: &[1],
+            relays: &[4, 5],
+            chosen: &[1, 4, 5],
+            ..Choice::default()
+        },
+        Choice {
+            what: "a removed acceptor is replaced",
+            members: &[1, 2, 4],
+            setting: 3,
+            current: &[1, 2, 3],
+            chosen: &[1, 2, 4],
+            ..Choice::default()
+        },
+        Choice {
+            what: "an absent acceptor is replaced by a present member",
+            members: &[1, 2, 3, 4],
+            setting: 3,
+            current: &[1, 2, 3],
+            down: &[2],
+            absent: &[2],
+            chosen: &[1, 3, 4],
+            ..Choice::default()
+        },
+        Choice {
+            what: "with no present member to replace it, the set shrinks",
+            members: &[1, 2, 3, 4],
+            setting: 3,
+            current: &[1, 2, 3],
+            down: &[2, 4],
+            absent: &[2],
+            chosen: &[1, 3],
+            ..Choice::default()
+        },
+        Choice {
+            what: "with no other member to replace it, the set shrinks",
+            members: &[1, 2, 3],
+            setting: 3,
+            current: &[1, 2, 3],
+            down: &[2],
+            absent: &[2],
+            chosen: &[1, 3],
+            ..Choice::default()
+        },
+        Choice {
+            what: "a lower setting shrinks the set to the relays",
+            members: &[1, 2, 3, 4, 5],
+            setting: 1,
+            current: &[1, 2, 3],
+            relays: &[3],
+            chosen: &[3],
+            ..Choice::default()
+        },
+        Choice {
+            what: "with no member left, the set stays",
+            members: &[],
+            setting: 3,
+            current: &[1],
+            chosen: &[1],
+            ..Choice::default()
+        },
+        // 1 left while 2 is down, but not yet absent.
+        Choice {
+            what: "an acceptor that is down but not absent stays",
+            members: &[2, 3],
+            setting: 3,
+            current: &[1, 2, 3],
+            down: &[2],
+            chosen: &[2, 3],
+            ..Choice::default()
+        },
+        Choice {
+            what: "a lower setting keeps the present acceptors",
+            members: &[1, 2, 3, 4, 5],
+            setting: 3,
+            current: &[1, 2, 3, 4, 5],
+            down: &[1, 2],
+            chosen: &[3, 4, 5],
+            ..Choice::default()
+        },
+        Choice {
+            what: "a relay that is down loses to a present member",
+            members: &[1, 2, 3],
+            setting: 1,
+            current: &[1, 2, 3],
+            relays: &[1],
+            down: &[1],
+            chosen: &[2],
+            ..Choice::default()
+        },
+    ];
+    for c in cases {
+        let has = |list: &[u8], n: &NodeId| list.iter().any(|i| id(*i) == *n);
+        let facts = |n: &NodeId| Candidate {
+            relay: has(c.relays, n),
+            present: !has(c.down, n),
+            absent: has(c.absent, n),
+        };
+        let st = state_of(c.members, c.setting);
+        assert_eq!(
+            choose(&set(c.current), &st, facts),
+            set(c.chosen),
+            "{}",
+            c.what
+        );
+    }
 }
 
 #[test]
@@ -148,13 +253,6 @@ fn only_members_with_the_vote_permission_vote() {
     assert_eq!(choose(&set(&[1]), &st, f), set(&[1]));
 }
 
-#[test]
-fn nobody_left_keeps_the_set() {
-    let mut st = state(1, 3);
-    st.members.remove(&id(1));
-    assert_eq!(choose(&set(&[1]), &st, |_| PRESENT), set(&[1]));
-}
-
 /// Present unless in `down`; never absent (not yet down for long).
 fn down(down: &'static [u8]) -> impl Fn(&NodeId) -> Candidate {
     move |n| Candidate {
@@ -166,32 +264,6 @@ fn down(down: &'static [u8]) -> impl Fn(&NodeId) -> Candidate {
 /// The live nodes among 1..=5: all but `down`.
 fn live(down: &[u8]) -> BTreeSet<NodeId> {
     (1..=5).filter(|n| !down.contains(n)).map(id).collect()
-}
-
-#[test]
-fn a_shrinking_set_keeps_present_acceptors() {
-    // 1, 2 and 3 are acceptors; 1 leaves while 2 is down (not yet
-    // absent). With two members left, one acceptor: 3, which is up.
-    let mut after = state(3, 3);
-    after.members.remove(&id(1));
-    assert_eq!(choose(&set(&[1, 2, 3]), &after, down(&[2])), set(&[2, 3]));
-
-    // The setting goes from 5 to 3 while 1 and 2 are down: the three
-    // present ones stay.
-    let st = state(5, 3);
-    let current = set(&[1, 2, 3, 4, 5]);
-    assert_eq!(choose(&current, &st, down(&[1, 2])), set(&[3, 4, 5]));
-}
-
-#[test]
-fn a_relay_that_is_down_loses_to_a_present_member() {
-    let st = state(3, 1);
-    let f = |n: &NodeId| Candidate {
-        relay: *n == id(1),
-        present: *n != id(1),
-        absent: false,
-    };
-    assert_eq!(choose(&set(&[1, 2, 3]), &st, f), set(&[2]));
 }
 
 #[test]

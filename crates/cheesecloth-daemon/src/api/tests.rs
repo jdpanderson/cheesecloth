@@ -17,49 +17,43 @@ async fn hello_names_the_api_and_daemon_versions() {
     within(server).await.unwrap().unwrap();
 }
 
-#[tokio::test]
-async fn a_client_refuses_a_daemon_with_another_api_version() {
+/// A daemon that checks that the first line is hello and answers it with
+/// `answer`.
+async fn answering(
+    answer: String,
+) -> (
+    std::path::PathBuf,
+    tempfile::TempDir,
+    tokio::task::JoinHandle<()>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let addr = ipc::default_address(dir.path()).unwrap();
     let mut listener = ipc::Listener::bind(&addr).unwrap();
-    // A daemon from the future: it answers hello with the next version.
     let server = tokio::spawn(async move {
         let stream = listener.accept().await.unwrap();
         let (read, mut write) = tokio::io::split(stream);
         let line = BufReader::new(read).lines().next_line().await.unwrap();
         assert_eq!(line.as_deref(), Some(r#"{"cmd":"hello"}"#));
-        let answer = format!(
-            "{{\"ok\":{{\"api\":{},\"daemon\":\"9.9.9\"}}}}\n",
-            API_VERSION + 1
-        );
         write.write_all(answer.as_bytes()).await.unwrap();
+        write.write_all(b"\n").await.unwrap();
     });
+    (addr, dir, server)
+}
+
+#[tokio::test]
+async fn a_client_refuses_a_daemon_with_another_api_version() {
+    // A daemon from the future: it answers hello with the next version.
+    let next = API_VERSION + 1;
+    let (addr, _dir, server) =
+        answering(format!(r#"{{"ok":{{"api":{next},"daemon":"9.9.9"}}}}"#)).await;
     let err = within(call::<StatusView>(&addr, &ApiRequest::Status))
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::ApiVersionMismatch);
     let err = err.message;
     assert!(err.contains("cheesecloth 9.9.9"), "{err}");
-    assert!(
-        err.contains(&format!("local API version {}", API_VERSION + 1)),
-        "{err}"
-    );
+    assert!(err.contains(&format!("local API version {next}")), "{err}");
     within(server).await.unwrap();
-}
-
-/// A daemon that answers the first line with `answer`.
-async fn answering(answer: &'static str) -> (std::path::PathBuf, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let addr = ipc::default_address(dir.path()).unwrap();
-    let mut listener = ipc::Listener::bind(&addr).unwrap();
-    tokio::spawn(async move {
-        let stream = listener.accept().await.unwrap();
-        let (read, mut write) = tokio::io::split(stream);
-        let _ = BufReader::new(read).lines().next_line().await;
-        write.write_all(answer.as_bytes()).await.unwrap();
-        write.write_all(b"\n").await.unwrap();
-    });
-    (addr, dir)
 }
 
 #[tokio::test]
@@ -87,12 +81,13 @@ async fn a_bad_answer_to_hello_gives_the_error_its_code() {
         ),
         ("hello?", ErrorCode::InvalidResponse, None),
     ] {
-        let (addr, _dir) = answering(answer).await;
+        let (addr, _dir, server) = answering(answer.into()).await;
         let err = within(Client::connect(&addr)).await.err().unwrap();
         assert_eq!(err.code, code, "{answer}: {err}");
         if let Some(message) = message {
             assert_eq!(err.message, message, "{answer}");
         }
+        within(server).await.unwrap();
     }
     assert_eq!(ErrorCode::Other("dragons".into()).as_str(), "dragons");
 }

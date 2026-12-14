@@ -16,7 +16,7 @@ fn signatures_are_domain_separated() {
 }
 
 #[test]
-fn envelopes_compare_and_hash_by_content() {
+fn envelopes_compare_and_digest_by_content() {
     let id = Identity::generate();
     let a = id.seal(Domain::Command, &1u8);
     let b = a.clone();
@@ -38,6 +38,20 @@ fn envelopes_compare_and_hash_by_content() {
         wrong.open(Domain::Command, id.public_key()),
         Err(Error::Parse(_))
     ));
+
+    // The content digest leaves out the signature, but not the signer or
+    // the body.
+    let again = a.signed_again(&id, Domain::Command);
+    assert_ne!(a.sig, again.sig);
+    assert_eq!(again.open(Domain::Command, id.public_key()).unwrap(), 1);
+    assert_ne!(a.digest(), again.digest());
+    assert_eq!(a.content_digest(), again.content_digest());
+
+    // The signer and the body both count.
+    let other_body = id.seal(Domain::Command, &2u8);
+    assert_ne!(a.content_digest(), other_body.content_digest());
+    let other_signer = Identity::generate().seal(Domain::Command, &1u8);
+    assert_ne!(a.content_digest(), other_signer.content_digest());
 }
 
 #[test]
@@ -115,9 +129,10 @@ fn golden_identity() -> Identity {
 }
 
 /// Keys, signatures and envelopes are stored on disk and sent between nodes,
-/// so their bytes must never change, even with a new crypto library.
+/// so their bytes, and the digests of their content, must never change,
+/// even with a new crypto library.
 #[test]
-fn keys_and_envelopes_keep_their_bytes() {
+fn keys_envelopes_and_content_digests_keep_their_bytes() {
     let id = golden_identity();
     assert_eq!(
         HEXLOWER.encode(&id.node_id().0),
@@ -136,6 +151,12 @@ fn keys_and_envelopes_keep_their_bytes() {
     assert_eq!(sealed[..34], golden[..34]);
     // A signature that is cut short doesn't decode.
     assert!(postcard::from_bytes::<Signed<u32>>(&golden[..golden.len() - 1]).is_err());
+    // Content digests key the recent commands in the agreed state, so every
+    // node of a release must compute the same bytes.
+    assert_eq!(
+        HEXLOWER.encode(&id.seal(Domain::Command, &42u32).content_digest()),
+        "a305e7ad3d44f594fd0d2a2a9323f2227e3ea119d3623e7281cba99ff7498b76"
+    );
 }
 
 /// RFC 10073's test case for `MLDSA65-ECDSA-P384-SHA512` (Appendix E). See
@@ -200,32 +221,4 @@ impl<T> Signed<T> {
         assert_eq!(id.node_id(), self.signer, "only the signer signs again");
         Signed::from_parts(self.signer, self.body.clone(), id.sign(domain, &self.body))
     }
-}
-
-#[test]
-fn content_digests_leave_out_the_signature() {
-    let id = Identity::generate();
-    let a = id.seal(Domain::Command, &1u8);
-    let again = a.signed_again(&id, Domain::Command);
-    assert_ne!(a.sig, again.sig);
-    assert_eq!(again.open(Domain::Command, id.public_key()).unwrap(), 1);
-    assert_ne!(a.digest(), again.digest());
-    assert_eq!(a.content_digest(), again.content_digest());
-
-    // The signer and the body both count.
-    let other_body = id.seal(Domain::Command, &2u8);
-    assert_ne!(a.content_digest(), other_body.content_digest());
-    let other_signer = Identity::generate().seal(Domain::Command, &1u8);
-    assert_ne!(a.content_digest(), other_signer.content_digest());
-}
-
-/// Content digests key the recent commands in the agreed state, so every
-/// node of a release must compute the same bytes.
-#[test]
-fn content_digests_keep_their_bytes() {
-    let sealed = golden_identity().seal(Domain::Command, &42u32);
-    assert_eq!(
-        HEXLOWER.encode(&sealed.content_digest()),
-        "a305e7ad3d44f594fd0d2a2a9323f2227e3ea119d3623e7281cba99ff7498b76"
-    );
 }

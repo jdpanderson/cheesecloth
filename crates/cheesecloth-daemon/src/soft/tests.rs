@@ -35,37 +35,14 @@ fn entry(id: &Identity, seq: u64) -> Signed<SoftState> {
 
 #[test]
 fn only_newer_entries_from_members_merge() {
-    let a = Identity::generate();
-    let st = members_of([&a]);
-    let mut t = SoftTable::default();
-    assert!(t.merge(entry(&a, 10), &st));
-    assert!(!t.merge(entry(&a, 10), &st), "same entry again");
-    assert!(!t.merge(entry(&a, 5), &st), "older entry");
-    assert!(t.merge(entry(&a, 11), &st));
-
-    // Someone else's key can't publish a's entry.
-    let b = Identity::generate();
-    let forged = b.seal(
-        Domain::SoftState,
-        &SoftState {
-            node: a.node_id(),
-            seq: 99,
-            ..Default::default()
-        },
-    );
-    assert!(!t.merge(forged, &members_of([&a, &b])));
-    assert_eq!(t.get(&a.node_id()).unwrap().seq, 11);
-}
-
-#[test]
-fn entries_that_are_not_newer_are_dropped_before_their_signature_is_checked() {
-    let a = Identity::generate();
+    let (a, b) = (Identity::generate(), Identity::generate());
     let members = members_of([&a]);
     let mut t = SoftTable::default();
     assert!(t.merge(entry(&a, 10), &members));
     // A copy, or an older entry, is dropped on its sequence number alone,
     // even with a broken signature.
     for seq in [10, 9] {
+        assert!(!t.merge(entry(&a, seq), &members), "seq {seq}");
         let mut copy = entry(&a, seq);
         copy.sig = entry(&a, 11).sig;
         let st = postcard::from_bytes(&copy.body).unwrap();
@@ -78,10 +55,20 @@ fn entries_that_are_not_newer_are_dropped_before_their_signature_is_checked() {
     let st = postcard::from_bytes(&forged.body).unwrap();
     assert!(t.is_newer(&st, true));
     assert!(!t.merge(forged, &members));
+    // Someone else's key can't publish a's entry.
+    let forged = b.seal(
+        Domain::SoftState,
+        &SoftState {
+            node: a.node_id(),
+            seq: 99,
+            ..Default::default()
+        },
+    );
+    assert!(!t.merge(forged, &members_of([&a, &b])));
     assert_eq!(t.get(&a.node_id()).unwrap().seq, 10);
+    assert!(t.merge(entry(&a, 11), &members));
 
     // For a node that isn't a member, the parked entry counts.
-    let b = Identity::generate();
     assert!(!t.merge(entry(&b, 20), &members));
     let parked = postcard::from_bytes(&entry(&b, 20).body).unwrap();
     assert!(!t.is_newer(&parked, false));
@@ -102,16 +89,12 @@ fn entries_from_unknown_nodes_wait_for_membership() {
     assert_eq!(t.get(&a.node_id()).unwrap().seq, 10);
     t.prune(|_| false);
     assert!(t.get(&a.node_id()).is_none());
-}
 
-/// Only a member's key is known, so a parked entry is checked when its node
-/// becomes a member. One that fails then is dropped, and the node's next
-/// entry is taken.
-#[test]
-fn a_parked_entry_is_checked_when_its_node_becomes_a_member() {
-    let (a, b) = (Identity::generate(), Identity::generate());
+    // Only a member's key is known, so a parked entry is checked when its
+    // node becomes a member. One that fails then is dropped, and the node's
+    // next entry is taken. Here, an entry in a's name, signed by b.
+    let b = Identity::generate();
     let mut t = SoftTable::default();
-    // An entry in a's name, signed by b.
     let mut forged = b.seal(
         Domain::SoftState,
         &SoftState {
@@ -230,35 +213,6 @@ fn the_state_is_fetched_from_a_live_node_with_the_newest_version() {
     // Nothing newer than ours among the live nodes.
     assert_eq!(t.fetch_source(&live, 12, &mut rng), None);
     assert_eq!(t.fetch_source(&BTreeSet::new(), 0, &mut rng), None);
-}
-
-#[test]
-fn direct_observers_beat_port_mapped_ones() {
-    let (direct, mapped, target) = (Identity::generate(), Identity::generate(), NodeId([7; 32]));
-    let mut t = SoftTable::default();
-    let obs = |id: &Identity, seq, via_mapping, port| {
-        soft_entry(
-            id,
-            SoftState {
-                seq,
-                public: true,
-                via_mapping,
-                observed: vec![Observed {
-                    node: target,
-                    endpoint: SocketAddr::from(([203, 0, 113, 1], port)),
-                }],
-                ..Default::default()
-            },
-        )
-    };
-    let st = members_of([&direct, &mapped]);
-    t.merge(obs(&direct, 1, false, 51820), &st);
-    t.merge(obs(&mapped, 2, true, 49168), &st);
-    let all = members(
-        [direct.node_id(), mapped.node_id(), target].iter(),
-        Permissions::ALL,
-    );
-    assert_eq!(t.observations(&all)[&target].port(), 51820);
 }
 
 #[test]
@@ -484,31 +438,30 @@ fn observation_index_preserves_mapping_freshness_and_self_exclusion() {
     let index = table.observations(&all);
     // Node 4 is not public, and node 3 is public only through a mapping, so
     // the newest of nodes 0 to 2 wins: node 2, or node 1 for node 2 itself.
+    // A direct observer beats a newer one through a mapping.
     let ports: Vec<u16> = nodes.iter().map(|n| index[n].port()).collect();
     assert_eq!(ports, [2, 2, 1, 2, 2]);
 }
 
 #[test]
-fn publication_time_alone_is_not_a_change() {
+fn a_new_publication_time_or_agreed_version_alone_is_no_real_change() {
     let a = SoftState {
         seq: 1,
         ..Default::default()
     };
-    let b = SoftState {
+    let later = SoftState {
         seq: 2,
         ..Default::default()
     };
-    assert!(a.same_as(&b));
-    assert!(!a.same_as(&SoftState { public: true, ..b }));
-}
-
-#[test]
-fn a_new_agreed_version_alone_can_be_ignored() {
-    let a = SoftState::default();
+    assert!(a.same_as(&later));
+    assert!(!a.same_as(&SoftState {
+        public: true,
+        ..later.clone()
+    }));
+    // A new agreed version is a change, but one that can be ignored.
     let newer = SoftState {
-        seq: 2,
         version: 5,
-        ..Default::default()
+        ..later
     };
     assert!(!a.same_as(&newer));
     assert!(a.same_apart_from_version(&newer));
