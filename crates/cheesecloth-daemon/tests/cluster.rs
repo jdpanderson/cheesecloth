@@ -283,6 +283,8 @@ async fn removing_a_stopped_relay_is_quick() {
     // change as an acceptor, would wait for the requests to time out.
     let started = std::time::Instant::now();
     r1.daemon.remove(&r2_id[..10]).await.unwrap();
+    // Investigation, not to be merged.
+    eprintln!("removal took {} ms", started.elapsed().as_millis());
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "{:?}",

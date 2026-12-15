@@ -55,16 +55,14 @@ jobs:
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # Investigation, not to be merged: how long disk syncs, signatures
-      # and each acceptor step take on this runner.
-      - name: Time disk syncs and signatures
-        run: cargo test --locked -p cheesecloth-core --test timing -- --nocapture
-      - name: Time the relay removal alone
-        continue-on-error: true
-        run: cargo test --locked -p cheesecloth-daemon --test cluster -- --exact removing_a_stopped_relay_is_quick --show-output
-      - name: Time the cluster tests together
-        continue-on-error: true
-        run: cargo test --locked -p cheesecloth-daemon --test cluster -- --show-output
+      # Investigation, not to be merged: how each opt-level of aws-lc-sys
+      # changes its build time, signatures and the relay removal test. The
+      # copy without carriage returns is for a Windows checkout.
+      - name: Time each opt-level of aws-lc-sys
+        shell: bash
+        run: |
+          sed 's/\r$//' .github/time-opt-levels.sh > "$RUNNER_TEMP/time-opt-levels.sh"
+          bash "$RUNNER_TEMP/time-opt-levels.sh"
       - name: Test
         run: cargo test --locked --workspace --no-fail-fast
       - name: Docs
@@ -190,16 +188,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # Investigation, not to be merged: how long disk syncs, signatures
-      # and each acceptor step take on this runner.
-      - name: Time disk syncs and signatures
-        run: cargo test --locked -p cheesecloth-core --test timing -- --nocapture
-      - name: Time the relay removal alone
-        continue-on-error: true
-        run: cargo test --locked -p cheesecloth-daemon --test cluster -- --exact removing_a_stopped_relay_is_quick --show-output
-      - name: Time the cluster tests together
-        continue-on-error: true
-        run: cargo test --locked -p cheesecloth-daemon --test cluster -- --show-output
+      # Investigation, not to be merged: how each opt-level of aws-lc-sys
+      # changes its build time, signatures and the relay removal test. The
+      # copy without carriage returns is for a Windows checkout.
+      - name: Time each opt-level of aws-lc-sys
+        shell: bash
+        run: |
+          sed 's/\r$//' .github/time-opt-levels.sh > "$RUNNER_TEMP/time-opt-levels.sh"
+          bash "$RUNNER_TEMP/time-opt-levels.sh"
       - name: Test
         run: cargo test --locked --workspace --no-fail-fast
       - name: Build
