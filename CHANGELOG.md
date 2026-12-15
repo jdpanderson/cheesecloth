@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
 ### Changed
 
 - Node identities are ML-DSA-65 and ECDSA P-384 keys instead of Ed25519
