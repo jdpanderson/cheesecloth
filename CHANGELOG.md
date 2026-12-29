@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- QUIC connections between nodes use hybrid P-384 and ML-KEM-1024 key
+  exchange (SecP384r1MLKEM1024) instead of X25519MLKEM768, and accept no
+  other. Traffic recorded now stays private while either P-384 or
+  ML-KEM-1024 holds. Like node identities, key exchange no longer uses a
+  256-bit curve. Nodes of 0.6.0 can't connect to nodes of this release:
+  upgrade all nodes of a network at the same time.
+
 ## [0.6.0] - 2026-12-14
 
 ### Changed

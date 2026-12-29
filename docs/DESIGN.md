@@ -52,9 +52,11 @@ Each node has one UDP socket for QUIC. In the TLS handshake, each node proves
 it holds the key that its node ID is a hash of. Only members may use member
 services. Non-members may only redeem an invite or ask about their own join.
 
-QUIC uses TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768). It
-stays secure while either X25519 or ML-KEM-768 does, so traffic recorded now
-stays private if X25519 is broken later.
+QUIC uses TLS 1.3 with one key exchange: hybrid P-384 and ML-KEM-1024
+(SecP384r1MLKEM1024). It stays secure while either part does, so traffic
+recorded now stays private if one of them is broken later. Like node
+identities, it uses P-384 rather than a 256-bit curve. Nodes accept no other
+key exchange.
 
 Every member connects to every relay. Other members connect directly only on
 the same LAN, or when there is no relay. Relayed messages are signed end to

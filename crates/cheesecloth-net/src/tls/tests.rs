@@ -51,11 +51,15 @@ fn handshake_signatures_are_checked_with_the_presented_key() {
     assert!(check(message, SCHEME, sig(&a, Domain::Command)).is_err());
 }
 
-/// The key exchange groups of older releases, which used ring: no ML-KEM.
-fn older_release() -> Arc<CryptoProvider> {
-    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+/// Every key exchange group that aws-lc-rs has, except SecP384r1MLKEM1024.
+fn other_groups() -> Arc<CryptoProvider> {
+    use rustls::crypto::aws_lc_rs::{ALL_KX_GROUPS, default_provider};
     Arc::new(CryptoProvider {
-        kx_groups: vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+        kx_groups: ALL_KX_GROUPS
+            .iter()
+            .copied()
+            .filter(|g| g.name() != NamedGroup::secp384r1MLKEM1024)
+            .collect(),
         ..default_provider()
     })
 }
@@ -104,40 +108,51 @@ fn try_send(from: &mut Connection, to: &mut Connection) -> Result<(), rustls::Er
     Ok(())
 }
 
-/// Nodes agree on hybrid post-quantum key exchange, and with nodes of older
-/// releases on X25519. A new client also sends an X25519 share, so there is
-/// no extra round trip.
+/// Nodes agree on SecP384r1MLKEM1024, with no second round for another key
+/// share.
 #[test]
-fn nodes_agree_on_the_best_key_exchange_both_have() {
+fn nodes_agree_on_p384_and_ml_kem_1024() {
     let (a, b) = (
         Arc::new(Identity::generate()),
         Arc::new(Identity::generate()),
     );
-    for (what, client, server, group) in [
+    let client = tls_client_config(&a, b.node_id(), provider()).unwrap();
+    let server = tls_server_config(&b, provider()).unwrap();
+    assert_eq!(
+        handshake(client, server),
+        (NamedGroup::secp384r1MLKEM1024, HandshakeKind::Full)
+    );
+}
+
+/// A node neither offers nor accepts any other key exchange.
+#[test]
+fn nodes_refuse_any_other_key_exchange() {
+    let (a, b) = (
+        Arc::new(Identity::generate()),
+        Arc::new(Identity::generate()),
+    );
+    for (what, client, server) in [
         (
-            "new nodes",
+            "a node calls a peer with other groups",
             provider(),
-            provider(),
-            NamedGroup::X25519MLKEM768,
+            other_groups(),
         ),
         (
-            "a new node calls an older one",
+            "a peer with other groups calls a node",
+            other_groups(),
             provider(),
-            older_release(),
-            NamedGroup::X25519,
-        ),
-        (
-            "an older node calls a new one",
-            older_release(),
-            provider(),
-            NamedGroup::X25519,
         ),
     ] {
         let client = tls_client_config(&a, b.node_id(), client).unwrap();
         let server = tls_server_config(&b, server).unwrap();
+        let name = ServerName::try_from(SERVER_NAME).unwrap();
+        let mut client = Connection::from(ClientConnection::new(Arc::new(client), name).unwrap());
+        let mut server = Connection::from(ServerConnection::new(Arc::new(server)).unwrap());
         assert_eq!(
-            handshake(client, server),
-            (group, HandshakeKind::Full),
+            try_send(&mut client, &mut server),
+            Err(rustls::Error::PeerIncompatible(
+                rustls::PeerIncompatible::NoKxGroupsInCommon
+            )),
             "{what}"
         );
     }
