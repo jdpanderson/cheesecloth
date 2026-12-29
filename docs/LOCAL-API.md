@@ -464,9 +464,7 @@ Every error has a `code` and a `message`. Decide what to do from `code`
 only. Show `message` to people; its words may change in any release.
 
 A code keeps its meaning. New codes may come in the same API version. Treat
-a code you don't know as a plain failure, and show its message. A daemon
-older than error codes (0.4.0 and older) answers `hello` with
-`{"err": "<text>"}`, a string. That shape means `api_version_mismatch`.
+a code you don't know as a plain failure, and show its message.
 
 Codes from the daemon:
 
@@ -523,7 +521,7 @@ Codes from clients, for failures before or outside an answer:
 | Code | Meaning |
 | --- | --- |
 | `daemon_unavailable` | The socket or pipe can't be reached. |
-| `api_version_mismatch` | The daemon serves another API version, or is older than `hello`. |
+| `api_version_mismatch` | The daemon serves another API version. |
 | `transport_error` | The connection failed, or closed before the answer. |
 | `invalid_response` | The daemon's answer can't be read. |
 | `invalid_argument` | The command line is not valid. |

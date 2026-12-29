@@ -110,11 +110,6 @@ fn keys_are_created_once_and_reloaded() {
     std::fs::write(&path, b"short").unwrap();
     let err = Identity::load_or_create(&path).err().unwrap();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    // A key from a release before this scheme says so.
-    std::fs::write(&path, [7; 32]).unwrap();
-    let err = Identity::load_or_create(&path).err().unwrap();
-    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    assert!(err.to_string().contains("older release"), "{err}");
     // A directory in the way is some other I/O error, passed through.
     assert!(Identity::load_or_create(dir.path()).is_err());
 }

@@ -15,6 +15,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   256-bit curve. Nodes of 0.6.0 can't connect to nodes of this release:
   upgrade all nodes of a network at the same time.
 
+### Removed
+
+- Checks for files and daemons of older releases. A node no longer names a
+  key file from before 0.6.0 as such; it says only that the key is bad. The
+  `cheesecloth` command no longer names a daemon of 0.4.0 or older as
+  older; it says that the answer is invalid (`invalid_response`).
+
 ## [0.6.0] - 2026-12-14
 
 ### Changed

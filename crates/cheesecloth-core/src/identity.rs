@@ -285,16 +285,9 @@ impl Identity {
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
         let secret = crate::fs::load_or_create_key(path, Self::generate_secret)?;
         Self::from_secret(&secret).map_err(|e| {
-            let why = if secret.len() == 32 {
-                "it holds an Ed25519 key from an older release. Networks can't be upgraded \
-                 in place: remove the node's state directory, then make or join a network again"
-                    .to_string()
-            } else {
-                e.to_string()
-            };
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{}: {why}", path.display()),
+                format!("{}: {e}", path.display()),
             )
         })
     }
