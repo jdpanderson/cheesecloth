@@ -61,12 +61,6 @@ async fn a_bad_answer_to_hello_gives_the_error_its_code() {
     // Each answer to hello, with the code the client gives it, and the
     // message where the answer carries one.
     for (answer, code, message) in [
-        // cheesecloth 0.4.0 answers an unknown request with a string.
-        (
-            r#"{"err":"bad request: unknown variant `hello`"}"#,
-            ErrorCode::ApiVersionMismatch,
-            None,
-        ),
         // A refusal before hello keeps its code.
         (
             r#"{"err":{"code":"permission_denied","message":"only root"}}"#,
@@ -79,6 +73,8 @@ async fn a_bad_answer_to_hello_gives_the_error_its_code() {
             ErrorCode::Other("dragons".into()),
             Some("here be dragons"),
         ),
+        // An error must have a code.
+        (r#"{"err":"no code"}"#, ErrorCode::InvalidResponse, None),
         ("hello?", ErrorCode::InvalidResponse, None),
     ] {
         let (addr, _dir, server) = answering(answer.into()).await;

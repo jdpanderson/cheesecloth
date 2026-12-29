@@ -395,18 +395,6 @@ impl Client {
         let hello = match client.exchange(&ApiRequest::Hello).await? {
             Answer::Ok(value) => decode::<HelloView>(value)?,
             Answer::Err(e) => return Err(e),
-            // A daemon from before `hello` answers it with an error, as
-            // text. Its shape, not its words, says the daemon is older.
-            Answer::Text(text) => {
-                return Err(ApiError::new(
-                    ErrorCode::ApiVersionMismatch,
-                    format!(
-                        "the daemon is older than this cheesecloth ({}), and doesn't \
-                         know its local API ({text}); use the same release of both",
-                        env!("CARGO_PKG_VERSION"),
-                    ),
-                ));
-            }
         };
         if hello.api != API_VERSION {
             return Err(ApiError::new(
@@ -428,10 +416,6 @@ impl Client {
         match self.exchange(req).await? {
             Answer::Ok(value) => decode(value),
             Answer::Err(e) => Err(e),
-            Answer::Text(text) => Err(ApiError::new(
-                ErrorCode::InvalidResponse,
-                format!("the daemon answered with an error in an old form: {text}"),
-            )),
         }
     }
 
@@ -461,7 +445,6 @@ impl Client {
                 serde_json::Value::Object(mut answer) if answer.len() == 1 => {
                     match (answer.remove("ok"), answer.remove("err")) {
                         (Some(value), _) => Answer::Ok(value),
-                        (_, Some(serde_json::Value::String(text))) => Answer::Text(text),
                         (_, Some(err)) => {
                             Answer::Err(serde_json::from_value(err).map_err(invalid)?)
                         }
@@ -478,8 +461,6 @@ impl Client {
 enum Answer {
     Ok(serde_json::Value),
     Err(ApiError),
-    /// `{"err": "<text>"}`: an error from a daemon from before error codes.
-    Text(String),
 }
 
 /// The daemon's answer, as a `T`.
