@@ -55,14 +55,15 @@ pub const SERVER_NAME: &str = "cheesecloth";
 /// them apart from real connections.
 pub const PROBE_SERVER_NAME: &str = "probe.cheesecloth";
 
-/// aws-lc-rs, with hybrid post-quantum key exchange first. X25519MLKEM768 is
-/// secure while either X25519 or ML-KEM-768 is, so traffic recorded now stays
-/// private if X25519 is broken later. X25519 alone is only for nodes of older
-/// releases, which have no ML-KEM.
+/// aws-lc-rs, with one key exchange: hybrid P-384 and ML-KEM-1024
+/// (SecP384r1MLKEM1024). It is secure while either part is, so traffic
+/// recorded now stays private if one of them is broken later. It uses P-384
+/// rather than a 256-bit curve, as node identities do. Every node offers only
+/// this group, so the server never has to ask for another key share.
 fn provider() -> Arc<CryptoProvider> {
     use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
     Arc::new(CryptoProvider {
-        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        kx_groups: vec![kx_group::SECP384R1MLKEM1024],
         ..default_provider()
     })
 }
