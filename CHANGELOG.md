@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Each GitHub release has `THIRD-PARTY-NOTICES.md` next to the binaries.
+  The file in the repository is now updated once per release, not with
+  each dependency change.
+
 ### Changed
 
 - QUIC connections between nodes use hybrid P-384 and ML-KEM-1024 key

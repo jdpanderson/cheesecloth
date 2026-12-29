@@ -40,7 +40,7 @@ The OS repositories use these files from here. Keep them stable, or change
 the OS repositories to match.
 
 **Release binaries.** Each release has one plain binary for each target, not
-an archive, and a `SHA256SUMS` file:
+an archive, the third-party notices, and a `SHA256SUMS` file:
 
 ```
 cheesecloth-<version>-x86_64-unknown-linux-gnu
@@ -49,6 +49,7 @@ cheesecloth-<version>-aarch64-apple-darwin
 cheesecloth-<version>-x86_64-apple-darwin
 cheesecloth-<version>-x86_64-pc-windows-msvc.exe
 cheesecloth-<version>-aarch64-pc-windows-msvc.exe
+THIRD-PARTY-NOTICES.md
 SHA256SUMS
 ```
 
@@ -58,7 +59,9 @@ SHA256SUMS
 [LOCAL-API.md](LOCAL-API.md) describes.
 
 **Shipped files.** The packages ship `README.md`, `LICENSE`,
-`THIRD-PARTY-NOTICES.md` and `docs/*.md` from here.
+`THIRD-PARTY-NOTICES.md` and `docs/*.md` from here, at the release tag.
+`THIRD-PARTY-NOTICES.md` is updated once per release, so between releases it
+may not match `Cargo.lock`.
 
 ### A change across repositories
 
@@ -91,14 +94,11 @@ cargo upgrade --incompatible --dry-run
 Without `--dry-run`, it updates the `Cargo.toml` files and `Cargo.lock`.
 `cargo update` takes only compatible versions and changes only `Cargo.lock`.
 
-After any change to `Cargo.lock`, run the checks and regenerate
-`THIRD-PARTY-NOTICES.md` in the same pull request. It lists the licenses of
-every crate, and the packages ship it. CI fails if it is out of date.
-
-```sh
-cargo install cargo-about --locked --features cli
-cargo about generate --fail about.hbs -o THIRD-PARTY-NOTICES.md
-```
+After any change to `Cargo.lock`, run the checks. A dependency change
+doesn't update `THIRD-PARTY-NOTICES.md`: that happens once per release (see
+[RELEASING.md](RELEASING.md)). CI still checks every pull request: it fails if
+a crate's license is not accepted in `about.toml` or `deny.toml`, or if
+cargo-about can't find the license text.
 
 ## Platform tests
 
