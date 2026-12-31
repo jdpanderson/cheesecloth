@@ -60,7 +60,8 @@ key exchange.
 
 Every member connects to every relay. Other members connect directly only on
 the same LAN, or when there is no relay. Relayed messages are signed end to
-end. A relay can drop or delay them, but not change them.
+end, but not encrypted. A relay can read, drop or delay them, but not change
+them.
 
 ### Relays
 
@@ -88,7 +89,7 @@ with its kind, the cluster ID and the sender's clock.
 
 | Stream | Use |
 | --- | --- |
-| `direct` | consensus, state transfer and punch coordination |
+| `direct` | consensus, state transfer, punch coordination and messages between apps |
 | `state` | soft-state updates |
 | `forward`, `deliver` | relayed messages |
 | `join` | joining; the only stream for non-members |
@@ -102,6 +103,20 @@ A message with agreed states names a state that the receiver should hold. It
 sends each state as the steps that make it from there, which are much
 smaller. A receiver that doesn't hold that state says so, and the sender
 sends it whole.
+
+### Messages between apps
+
+Apps use the control plane to send each other small messages, through the
+[local API](LOCAL-API.md#messages-between-apps). The daemon that gets one
+answers at once: it is in the app's queue, or not. The app's own reply comes
+later, as another message, so no stream stays open while a person decides.
+
+Each message has a random ID. If an answer is lost, the sender's daemon tries
+again with the same ID, and the receiver drops a copy it has seen.
+
+Messages must not slow down consensus. So their size, number and rate have
+limits, and a daemon sends only eight at once. The receiver and the relays
+check these limits themselves, because a member could change its own daemon.
 
 ## Membership and approvals
 

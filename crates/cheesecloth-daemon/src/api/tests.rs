@@ -211,11 +211,14 @@ fn cmd(req: &ApiRequest) -> &'static str {
         ApiRequest::Reject { .. } => "reject",
         ApiRequest::ConfigGet => "config_get",
         ApiRequest::ConfigSet { .. } => "config_set",
+        ApiRequest::MessageSend { .. } => "message_send",
+        ApiRequest::MessageReply { .. } => "message_reply",
+        ApiRequest::MessageReceive { .. } => "message_receive",
         ApiRequest::Stop => "stop",
     }
 }
 
-const ALL_CMDS: [&str; 14] = [
+const ALL_CMDS: [&str; 17] = [
     "hello",
     "status",
     "peers",
@@ -229,6 +232,9 @@ const ALL_CMDS: [&str; 14] = [
     "reject",
     "config_get",
     "config_set",
+    "message_send",
+    "message_reply",
+    "message_receive",
     "stop",
 ];
 
@@ -253,6 +259,8 @@ fn the_doc_examples_are_what_the_daemon_reads_and_writes() {
             "change" => drop(check_as::<ChangeView>(json)),
             "pending" => drop(check_as::<Vec<ProposalView>>(json)),
             "config" => drop(check_as::<ConfigView>(json)),
+            "sent" => drop(check_as::<SentView>(json)),
+            "received" => drop(check_as::<ReceivedView>(json)),
             "cli_error" => drop(check_as::<ErrorDocument>(json)),
             other => panic!("unknown example kind {other:?}"),
         }

@@ -323,6 +323,60 @@ fn the_cli_drives_a_cluster() {
     });
     b.ok(&["reject", &proposal]);
 
+    // Messages, from c to b through the relay, and the reply.
+    assert_eq!(
+        c.err(&["message", "send", "bravo", "chat.say"]),
+        "no_listener"
+    );
+    let listen = |d: &Daemon| {
+        Command::new(BIN)
+            .arg("--state-dir")
+            .arg(d.dir.path())
+            .args(["message", "listen", "chat", "--count", "1"])
+            .env_remove("CHEESECLOTH_SOCKET")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let heard = |child: Child| -> serde_json::Value {
+        let out = child.wait_with_output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let (b_app, c_app) = (listen(&b), listen(&c));
+    let say = ["message", "send", "bravo", "chat.say", "[\"hello\"]"];
+    let id = c.ok(&[&say[..], &["--ttl", "30"]].concat());
+    let message = heard(b_app);
+    assert_eq!(message["id"], id.trim());
+    assert_eq!(message["from_name"], "charlie");
+    assert_eq!(message["params"], serde_json::json!(["hello"]));
+    let reply = ["message", "reply", "charlie", "chat.say", id.trim()];
+    b.ok(&[&reply[..], &["--ttl", "30", "--error", "busy", "Not now"]].concat());
+    let message = heard(c_app);
+    assert_eq!(message["reply_to"], id.trim());
+    assert_eq!(message["error"]["code"], "busy");
+
+    assert_eq!(
+        b.err(&["message", "send", "alpha", "chat.say", "{oops"]),
+        "invalid_argument"
+    );
+    // The listener ends with the program that started it.
+    let mut child = Command::new(BIN)
+        .arg("--state-dir")
+        .arg(b.dir.path())
+        .args(["message", "listen", "chat", "--until-stdin-closes"])
+        .env_remove("CHEESECLOTH_SOCKET")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("b listens", || {
+        c.cli(&["message", "send", "bravo", "chat.say"])
+            .status
+            .success()
+    });
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+
     // JSON output.
     let v = a.json(&["status"]);
     assert_eq!(v["phase"], "member");

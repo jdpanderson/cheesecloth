@@ -6,6 +6,7 @@
 //! - `round`: authenticated CASPaxos rounds, which `consensus` runs.
 //! - `acceptors`: choosing the acceptor set.
 //! - `join`: the member side of invite redemption.
+//! - `messages`: messages between apps on different members.
 //! - `softsync`: publishing and spreading soft state.
 //! - `reach`: reachability, the relay role and connections.
 //! - `problem`: reporting lasting failures of repeated work.
@@ -17,6 +18,7 @@ mod consensus;
 mod join;
 #[cfg(test)]
 mod lifecycle_tests;
+pub(crate) mod messages;
 pub(crate) mod problem;
 pub mod proof;
 mod reach;
@@ -123,6 +125,8 @@ pub struct Node {
     record_problem: problem::Problem,
     /// A lasting failure to fetch a newer state.
     catch_up_problem: problem::Problem,
+    /// Messages between apps. Its lock is never held with another.
+    pub(crate) messages: Arc<messages::Messages>,
     pub(crate) files: Files,
     pub soft: Mutex<SoftTable>,
     pub facts: Mutex<LocalFacts>,
@@ -229,6 +233,7 @@ impl Node {
             acceptors_problem: problem::Problem::new("checking the acceptors"),
             record_problem: problem::Problem::new("updating this node's member record"),
             catch_up_problem: problem::Problem::new("catching up to the latest state"),
+            messages: Arc::default(),
             files,
             soft: Mutex::default(),
             facts: Mutex::default(),
@@ -271,6 +276,8 @@ impl Node {
         self.lifetime.spawn(async move { n.acceptors_loop().await });
         let n = self.clone();
         self.lifetime.spawn(async move { n.ping_loop().await });
+        let n = self.clone();
+        self.lifetime.spawn(async move { n.message_loop().await });
         let n = self.clone();
         self.lifetime
             .spawn(async move { crate::wgrec::run(n).await });
@@ -324,6 +331,7 @@ impl Node {
                         svc::State::ID => node.answer::<svc::State>(from, &body).await,
                         svc::Commit::ID => node.answer::<svc::Commit>(from, &body).await,
                         svc::Punch::ID => node.answer::<svc::Punch>(from, &body).await,
+                        svc::Message::ID => node.answer::<svc::Message>(from, &body).await,
                         svc::Ping::ID => node.answer::<svc::Ping>(from, &body).await,
                         _ => bail!("unknown service {service}"),
                     }
@@ -507,6 +515,12 @@ impl Serve<svc::Commit> for Node {
 impl Serve<svc::Punch> for Node {
     async fn serve(&self, from: NodeId, request: PunchMessage) -> Result<PunchReply> {
         Ok(crate::wgrec::handle_punch(self, from, request).await)
+    }
+}
+
+impl Serve<svc::Message> for Node {
+    async fn serve(&self, from: NodeId, request: AppMessage) -> Result<MessageAnswer> {
+        Ok(self.messages.take_in(from, request))
     }
 }
 

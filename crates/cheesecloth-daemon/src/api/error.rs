@@ -145,6 +145,22 @@ codes! {
     /// A member record is not valid.
     InvalidMember = "invalid_member",
 
+    // Messages between apps.
+    /// A message is larger than the limit.
+    MessageTooLarge = "message_too_large",
+    /// Another connection already listens for the namespace.
+    NamespaceInUse = "namespace_in_use",
+    /// No app on the other node listens for the namespace.
+    NoListener = "no_listener",
+    /// A queue has no room for the message.
+    QueueFull = "queue_full",
+    /// Too many messages in a short time.
+    RateLimited = "rate_limited",
+    /// The other node can't be reached now.
+    Unreachable = "unreachable",
+    /// The message was sent, but no answer came. It may have arrived.
+    MessageUnconfirmed = "message_unconfirmed",
+
     // The CLI and other clients, before or outside an answer.
     /// The daemon's socket or pipe can't be reached.
     DaemonUnavailable = "daemon_unavailable",

@@ -511,3 +511,95 @@ async fn strict_security_bootstraps_then_keeps_protection_and_pauses_without_quo
     a.daemon.shutdown().await;
     b.daemon.shutdown().await;
 }
+
+/// Connects to `n`'s local API, which must be served.
+async fn client(n: &TestNode) -> api::Client {
+    let socket = cheesecloth_daemon::socket_path(n._dir.path(), None).unwrap();
+    eventually("the local API", 5, || async {
+        api::Client::connect(&socket).await.is_ok()
+    })
+    .await;
+    api::Client::connect(&socket).await.unwrap()
+}
+
+/// Two members behind NAT exchange a message and its reply through the
+/// relay. A message with a time to live waits until an app listens, and
+/// arrives once, even if the receiver restarts in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apps_exchange_messages_through_a_relay() {
+    use api::{ApiRequest, ContentView, ReceivedView, SentState, SentView};
+    let (a, b) = founded_pair().await;
+    let c = start("c", RelayMode::Auto).await;
+    c.daemon.join(&invite(&a).await).await.unwrap();
+    for n in [&b, &c] {
+        eventually("3 members", 30, || async { members(n).await == 3 }).await;
+        tokio::spawn(n.daemon.clone().serve_api());
+    }
+    let receive = |wait_secs| ApiRequest::MessageReceive {
+        namespace: "chat".into(),
+        wait_secs,
+    };
+    let send = |to: &str, params, ttl_secs| ApiRequest::MessageSend {
+        to: to.into(),
+        method: "chat.say".into(),
+        params,
+        ttl_secs,
+    };
+    let (mut b_app, mut b_send) = (client(&b).await, client(&b).await);
+    let mut c_app = client(&c).await;
+    let _: ReceivedView = c_app.request(&receive(0)).await.unwrap();
+    let _: ReceivedView = b_app.request(&receive(0)).await.unwrap();
+
+    let hello = serde_json::json!({"text": "hello"});
+    let sent: SentView = b_send.request(&send("c", hello.clone(), 30)).await.unwrap();
+    let got: ReceivedView = c_app.request(&receive(30)).await.unwrap();
+    assert_eq!(got.messages.len(), 1);
+    let message = &got.messages[0];
+    assert_eq!((message.id, message.from_name.as_str()), (sent.id, "b"));
+    assert_eq!(message.content, ContentView::Request { params: hello });
+    let connected = b.daemon.peers().unwrap();
+    assert!(connected.iter().any(|p| p.name == "c" && !p.connected));
+
+    let reply = ApiRequest::MessageReply {
+        to: message.from.to_string(),
+        method: message.method.clone(),
+        reply_to: message.id,
+        result: Some(serde_json::json!("hi")),
+        error: None,
+        ttl_secs: 30,
+    };
+    let _: SentView = c_app.request(&reply).await.unwrap();
+    let got: ReceivedView = b_app.request(&receive(30)).await.unwrap();
+    let ContentView::Done { reply_to, result } = &got.messages[0].content else {
+        panic!("{got:?}");
+    };
+    assert_eq!((*reply_to, result.as_str()), (sent.id, Some("hi")));
+
+    // c is stopped, then back with no app, then with one.
+    drop(c_app);
+    let c = c.restart().await;
+    let late = b_send.request::<SentView>(&send("c", 1.into(), 120)).await;
+    assert_eq!(late.unwrap().state, SentState::Queued);
+    let e = b_send
+        .request::<SentView>(&send("c", 2.into(), 0))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e.code, ErrorCode::NoListener | ErrorCode::Unreachable),
+        "{e}"
+    );
+    tokio::spawn(c.daemon.clone().serve_api());
+    let mut c_app = client(&c).await;
+    eventually("c is a member again", 30, || async {
+        members(&c).await == 3
+    })
+    .await;
+    let got: ReceivedView = c_app.request(&receive(60)).await.unwrap();
+    assert_eq!(got.messages.len(), 1, "{got:?}");
+    assert_eq!(
+        got.messages[0].content,
+        ContentView::Request { params: 1.into() }
+    );
+    let again: ReceivedView = c_app.request(&receive(8)).await.unwrap();
+    assert!(again.messages.is_empty(), "{again:?}");
+}

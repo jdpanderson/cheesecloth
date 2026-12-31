@@ -81,7 +81,7 @@ codes. `message` is for people: show it as it is, and never read it to
 decide what to do.
 
 Values:
-- Node, cluster and proposal IDs are 64 lowercase hex digits.
+- Node, cluster, proposal and message IDs are 64 lowercase hex digits.
 - WireGuard keys are base64, as WireGuard tools show them.
 - Addresses are strings: `"100.80.11.5"`, `"[::]:51821"`.
 - A field shown as `null` may also have a value, and the other way round,
@@ -447,6 +447,126 @@ The cluster settings.
 {"approvals_required":0,"acceptors":5,"strict_security":false,"buffer_nodes":0,"catch_up_days":7,"max_members":256,"ipv4_range":"100.80.11.0/24","ipv6_prefix":"fdcc:61c2:cb8b::/48"}
 ```
 
+### Messages between apps
+
+An app can send small messages to an app on another member. The daemons carry
+them, and don't read their meaning.
+
+A message is a request with `params`, or a reply with a `result` or an
+`error`. A reply is a message of its own, sent when the app is ready: a
+person may have to answer first.
+
+`method` is `namespace.name`, such as `chat.say`, with `a-z`, `0-9`, `_` and
+`-` in each part, and at most 64 characters. The namespace says which app
+gets the message. Choose one that no other app uses. `cheesecloth` is
+reserved.
+
+**Who can read them.** The receiving daemon knows which member sent a
+message, and no other member can change it. But relays can read the messages
+they pass on. Don't send secrets. Every member can send messages, so check
+what you get, and ask a person before you do anything that matters.
+
+**What to expect:**
+- `delivered` means that the message is in the other app's queue, not that
+  the app has read it.
+- Queues are in memory. A message is lost if a daemon stops, or if the
+  receiving app closes its connection first.
+- Messages may arrive in another order than they were sent. After a restart,
+  one may arrive twice.
+- The daemon doesn't check `reply_to`. Ignore a reply to something that you
+  didn't ask, or that comes from another member than the one you asked.
+
+| Limit | Value |
+| --- | --- |
+| `params`, `result`, or an error's `message` | 16 KiB as JSON |
+| `ttl_secs` | 600 |
+| Messages waiting for one namespace | 256, and 32 from one member |
+| Messages waiting to be sent | 256, and 32 to one member |
+| Messages from one member to another | 10 a second, or 20 at once |
+
+A relay passes on at most 50 a second for one member, or 100 at once.
+
+### `message_send`
+
+Send a request to an app on another member. `to` is a node ID, a unique
+prefix of one, or a name. `params` is any JSON; left out, it is null.
+
+With `ttl_secs` 0, or left out, the daemon tries once. If that fails, the
+answer is an error. Otherwise the daemon keeps the message, and tries again
+until it arrives or the time ends. It doesn't report a message that never
+arrived: wait for the reply instead.
+
+```json request
+{"cmd":"message_send","to":"hephaestus","method":"chat.say","params":{"text":"Hello"},"ttl_secs":60}
+```
+
+`state` is `delivered` or `queued`:
+
+```json sent
+{"id":"5e0c7a1b2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c","state":"delivered"}
+```
+
+### `message_reply`
+
+Reply to a message. `to` is its `from`, `method` its `method`, and `reply_to`
+its `id`. An app that sends requests but takes none may listen on a namespace
+of its own, such as `file-3f2a9c`, and name a method there in its `params`
+for the reply. Then use that method. Give a `result`, which is any JSON, or an `error` with a code of
+your choice. With neither, the result is null. `ttl_secs` and the answer are
+as for `message_send`.
+
+```json request
+{"cmd":"message_reply","to":"74b239929045c3f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7a567","method":"chat.say","reply_to":"5e0c7a1b2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c","result":{"seen":true},"ttl_secs":60}
+```
+
+```json request
+{"cmd":"message_reply","to":"74b239929045c3f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7a567","method":"chat.say","reply_to":"5e0c7a1b2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c","error":{"code":"busy","message":"Not now"},"ttl_secs":0}
+```
+
+### `message_receive`
+
+Wait for messages to `namespace`, for up to `wait_secs` (at most 3600). The
+answer comes with the first messages, or with none when the time ends. Then
+ask again.
+
+```json request
+{"cmd":"message_receive","namespace":"chat","wait_secs":60}
+```
+
+```json received
+{
+  "messages": [
+    {
+      "id": "5e0c7a1b2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c",
+      "from": "74b239929045c3f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7a567",
+      "from_name": "artemis",
+      "method": "chat.say",
+      "params": {"text": "Hello"}
+    },
+    {
+      "id": "8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9001a2b3c",
+      "from": "74b239929045c3f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7a567",
+      "from_name": "artemis",
+      "method": "chat.say",
+      "reply_to": "5e0c7a1b2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c",
+      "result": {"seen": true}
+    }
+  ]
+}
+```
+
+A reply that is an error has `error`, with `code` and `message`, in place of
+`result`.
+
+The first `message_receive` makes its connection the listener for the
+namespace. It stays so between requests, until the connection closes. Use a
+connection of its own for this, and send nothing more on it while a request
+waits. If you close your sending side, the daemon takes that as the end.
+
+Only one connection can listen for a namespace; others get
+`namespace_in_use`. After `not_in_cluster` or `node_stopping`, ask again
+later: the connection may stay open.
+
 ### `stop`
 
 Stop the daemon. Root and the daemon's own user only (see [Access](#access)).
@@ -485,7 +605,7 @@ Codes from the daemon:
 | `join_rejected` | The members rejected the join, or its proposal expired. |
 | `unsupported_network` | The network may have more members than this build supports (see `MAX_MEMBERS`). |
 | `join_refused` | A member refused the join for a reason without a code. |
-| `ambiguous_node` | `remove` names several members; give more of the node ID. |
+| `ambiguous_node` | `remove`, `message_send` or `message_reply` names several members; give more of the node ID. |
 | `remove_self` | `remove` names this node; use `leave`. |
 | `no_quorum` | Too few acceptors could be reached to agree on the change. It may still be agreed later: read the state again before you retry. |
 | `security_policy` | The change breaks the cluster's security policy (see [CONSENSUS-SAFETY.md](CONSENSUS-SAFETY.md)). |
@@ -513,6 +633,13 @@ Codes from the daemon:
 | `network_full` | The network has its most members. |
 | `invalid_setting` | A setting name or value is not valid. |
 | `invalid_member` | A member record is not valid. |
+| `message_too_large` | The message is larger than the limit. |
+| `namespace_in_use` | Another connection already listens for the namespace. |
+| `no_listener` | No app on the other node listens for the namespace. |
+| `queue_full` | The other app's queue, or this node's, has no room for the message. |
+| `rate_limited` | Too many messages in a short time. |
+| `unreachable` | The other node can't be reached now. |
+| `message_unconfirmed` | The message was sent, but no answer came. It may have arrived. |
 | `operation_failed` | An operation failed, such as a network, disk or interface step, and has no more precise code. The message says what. |
 | `internal_error` | A fault in the daemon. |
 
