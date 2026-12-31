@@ -123,7 +123,8 @@ impl Net {
     }
 
     /// Sends a request to a member: directly when possible, otherwise through
-    /// a relay.
+    /// a relay. The error is `CallError::Lost` if the member may have acted
+    /// on the request without this node learning it, as after a timeout.
     pub async fn request(
         &self,
         to: NodeId,
@@ -133,7 +134,7 @@ impl Net {
     ) -> Result<Vec<u8>> {
         tokio::time::timeout(timeout, self.request_inner(to, service, body))
             .await
-            .map_err(|_| anyhow!("request to {} timed out", to.short()))?
+            .map_err(|_| CallError::Lost(anyhow!("request to {} timed out", to.short())))?
     }
 
     pub(crate) async fn request_inner(
@@ -292,6 +293,10 @@ impl Net {
         );
         ensure!(env.to != peer, "can't forward a message to its sender");
         ensure!(self.dir().is_member(&env.to), "destination is not a member");
+        self.0
+            .handler
+            .may_relay(peer, env.service, env.body.len())
+            .map_err(|e| anyhow!(e))?;
         let to_conn = self
             .live(&env.to)
             .context("destination not connected to this relay")?;

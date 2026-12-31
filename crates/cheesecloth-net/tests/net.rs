@@ -126,6 +126,13 @@ impl Handler for Echo {
             .into_bytes())
         })
     }
+    /// As a relay, passes on at most 1 KiB for service 92.
+    fn may_relay(&self, _from: NodeId, service: u8, len: usize) -> Result<(), String> {
+        if service == 92 && len > 1024 {
+            return Err("too much for service 92".into());
+        }
+        Ok(())
+    }
     fn join(&self, from: NodeId, body: Vec<u8>) -> BoxFuture<Result<Vec<u8>, String>> {
         Box::pin(async move {
             if body == b"slow" {
@@ -420,6 +427,41 @@ async fn a_disabled_relay_refuses_both_forwarding_modes_before_delivery() {
     assert_eq!(answer, b"too late");
     assert_eq!(n2.handler.runs.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(!n1.net.is_connected(&n2.id));
+}
+
+#[tokio::test]
+async fn a_relay_passes_on_only_what_its_handler_allows() {
+    let (_dir, relay, n1, n2) = relayed().await;
+    n1.net.request(n2.id, 92, vec![0; 1024], T).await.unwrap();
+    let e = n1
+        .net
+        .request(n2.id, 92, vec![0; 1025], T)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{e:#}").contains("too much for service 92"),
+        "{e:#}"
+    );
+    // The limit is for what it relays, not for requests to itself.
+    n1.net
+        .request(relay.id, 92, vec![0; 1025], T)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_request_that_times_out_may_have_arrived() {
+    use cheesecloth_net::CallError;
+    let (_dir, [a, b]) = members();
+    let e = a
+        .net
+        .request(b.id, 95, vec![], Duration::from_millis(500))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e.downcast_ref(), Some(CallError::Lost(_))),
+        "{e:#}"
+    );
 }
 
 #[tokio::test]
