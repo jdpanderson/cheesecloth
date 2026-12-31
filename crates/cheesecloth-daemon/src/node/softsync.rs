@@ -101,6 +101,7 @@ impl Node {
     pub fn on_connected(self: &Arc<Self>, peer: NodeId) {
         let batches = crate::soft::batches(&self.soft.lock().signed());
         self.push_batches(peer, batches);
+        self.messages.try_now();
     }
 
     fn push_batches(&self, peer: NodeId, batches: Vec<Vec<u8>>) {

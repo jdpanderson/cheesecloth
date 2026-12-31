@@ -1,7 +1,7 @@
 //! The local API: one JSON request per line on the local IPC channel (see
 //! `api` and `ipc`).
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use anyhow::Result;
 use cheesecloth_core::state::Outcome;
@@ -13,6 +13,7 @@ use crate::{
     api::{self, ApiError, ApiRequest, ApiResponse, ChangeView, ErrorCode, HelloView},
     ipc::{self, Access},
     node::Refused,
+    proto::MessageContent,
 };
 
 fn to_json<T: serde::Serialize>(value: T) -> Result<serde_json::Value> {
@@ -34,11 +35,25 @@ fn api_error(error: &anyhow::Error) -> ApiError {
     ApiError::classify(error, default)
 }
 
+fn response(result: Result<serde_json::Value>) -> ApiResponse {
+    match result {
+        Ok(v) => ApiResponse::Ok(v),
+        Err(e) => ApiResponse::Err(api_error(&e)),
+    }
+}
+
 async fn write_response(
     write: &mut (impl AsyncWrite + Unpin + ?Sized),
     resp: &ApiResponse,
 ) -> std::io::Result<()> {
     write.write_all(api::json_line(resp).as_bytes()).await
+}
+
+fn shutting_down() -> ApiResponse {
+    ApiResponse::Err(ApiError::new(
+        ErrorCode::ShuttingDown,
+        "the daemon is shutting down",
+    ))
 }
 
 /// The connection of a `stop` request. It is answered after shutdown, so the
@@ -67,21 +82,53 @@ impl Daemon {
                 ApiRequest::ConfigSet { key, value } => {
                     change(self.config_set(&key, &value).await?)?
                 }
-                // `serve_api` keeps the connection to answer after shutdown.
-                ApiRequest::Stop => {
+                ApiRequest::MessageSend {
+                    to,
+                    method,
+                    params,
+                    ttl_secs,
+                } => {
+                    let content = MessageContent::Request(params.to_string());
+                    to_json(self.message_send(&to, method, content, ttl_secs).await?)?
+                }
+                ApiRequest::MessageReply {
+                    to,
+                    method,
+                    reply_to,
+                    result,
+                    error,
+                    ttl_secs,
+                } => {
+                    let result = match (result, error) {
+                        (Some(_), Some(_)) => {
+                            return Err(ApiError::new(
+                                ErrorCode::InvalidRequest,
+                                "a reply has a result or an error, not both",
+                            )
+                            .into());
+                        }
+                        (_, Some(error)) => Err(error),
+                        (result, None) => Ok(result.unwrap_or_default().to_string()),
+                    };
+                    let content = MessageContent::Reply {
+                        to: reply_to,
+                        result,
+                    };
+                    to_json(self.message_send(&to, method, content, ttl_secs).await?)?
+                }
+                // `serve_connection` answers these: a stop after shutdown,
+                // and a receive with what its connection listens for.
+                ApiRequest::Stop | ApiRequest::MessageReceive { .. } => {
                     return Err(ApiError::new(
                         ErrorCode::InvalidRequest,
-                        "stop is only served on the API socket",
+                        "this request is only served on the API socket",
                     )
                     .into());
                 }
             })
         }
         .await;
-        match res {
-            Ok(v) => ApiResponse::Ok(v),
-            Err(e) => ApiResponse::Err(api_error(&e)),
-        }
+        response(res)
     }
 
     /// Keeps `write` to answer once shutdown has finished, and wakes `serve`.
@@ -149,7 +196,18 @@ impl Daemon {
             return;
         }
         let mut lines = BufReader::new(read).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        // The namespaces this connection listens for, until it closes.
+        let mut listening = HashMap::new();
+        // A line that came while a request waited for messages.
+        let mut early = None;
+        loop {
+            let line = match early.take() {
+                Some(line) => line,
+                None => match lines.next_line().await {
+                    Ok(Some(line)) => line,
+                    _ => break,
+                },
+            };
             let resp = match serde_json::from_str::<ApiRequest>(&line) {
                 Ok(ApiRequest::Stop) if access == Access::Full => {
                     self.request_stop(write);
@@ -159,16 +217,35 @@ impl Daemon {
                     ErrorCode::PermissionDenied,
                     "only root may stop the daemon; stop its service instead",
                 )),
+                Ok(ApiRequest::MessageReceive {
+                    namespace,
+                    wait_secs,
+                }) => {
+                    let receive = self.message_receive(&mut listening, &namespace, wait_secs);
+                    let receive = self.api_work.run(receive);
+                    tokio::pin!(receive);
+                    // The wait may be long. If the client goes away, end it
+                    // now, so that the namespace is free again.
+                    let received = tokio::select! {
+                        received = &mut receive => received,
+                        line = lines.next_line() => match line {
+                            Ok(Some(line)) => {
+                                early = Some(line);
+                                receive.await
+                            }
+                            _ => break,
+                        },
+                    };
+                    match received {
+                        Ok(received) => response(received.and_then(to_json)),
+                        Err(_) => shutting_down(),
+                    }
+                }
                 Ok(req) => self
                     .api_work
                     .run(self.handle_api(req))
                     .await
-                    .unwrap_or_else(|_| {
-                        ApiResponse::Err(ApiError::new(
-                            ErrorCode::ShuttingDown,
-                            "the daemon is shutting down",
-                        ))
-                    }),
+                    .unwrap_or_else(|_| shutting_down()),
                 Err(e) => ApiResponse::Err(ApiError::new(
                     ErrorCode::InvalidRequest,
                     format!("bad request: {e}"),

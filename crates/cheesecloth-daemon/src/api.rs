@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::Result;
 use cheesecloth_core::{
-    NodeId, ProposalId, WgKey,
+    MessageId, NodeId, ProposalId, WgKey,
     state::{Outcome, Permissions, SettingChange, SettingKey},
 };
 use ipnet::Ipv4Net;
@@ -19,6 +19,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod error;
 
+pub use crate::proto::MessageError;
 pub use error::{ApiError, ErrorCode, ErrorDocument, with_code};
 
 /// The version of the local API that this daemon serves. Raise it for a
@@ -65,6 +66,36 @@ pub enum ApiRequest {
     ConfigSet {
         key: String,
         value: String,
+    },
+    /// Send a message to an app on another member.
+    MessageSend {
+        /// The member, as `remove` takes it.
+        to: String,
+        /// `namespace.name`.
+        method: String,
+        #[serde(default)]
+        params: serde_json::Value,
+        /// How long to keep trying. 0: deliver it now or fail.
+        #[serde(default)]
+        ttl_secs: u64,
+    },
+    /// Reply to a message: with `result`, or with `error`.
+    MessageReply {
+        to: String,
+        method: String,
+        reply_to: MessageId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<MessageError>,
+        #[serde(default)]
+        ttl_secs: u64,
+    },
+    /// Wait for messages to `namespace`. The connection listens for it from
+    /// the first such request until it closes.
+    MessageReceive {
+        namespace: String,
+        wait_secs: u64,
     },
     /// Stop the daemon. Answered once shutdown has finished.
     Stop,
@@ -351,6 +382,59 @@ impl ConfigView {
         out.push((max_members, self.settings.max_members.to_string()));
         out
     }
+}
+
+/// The answer to `message_send` and `message_reply`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentView {
+    pub id: MessageId,
+    pub state: SentState,
+}
+
+/// Where a sent message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentState {
+    /// In the queue of the app on the other member.
+    Delivered,
+    /// Kept by this daemon, which tries again until its time ends.
+    Queued,
+}
+
+/// The answer to `message_receive`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReceivedView {
+    /// None if the wait ended first.
+    pub messages: Vec<MessageView>,
+}
+
+/// A message from an app on a member.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MessageView {
+    pub id: MessageId,
+    /// The member that sent it.
+    pub from: NodeId,
+    pub from_name: String,
+    pub method: String,
+    #[serde(flatten)]
+    pub content: ContentView,
+}
+
+/// What a message carries: a request, or the reply to one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContentView {
+    Failed {
+        reply_to: MessageId,
+        error: MessageError,
+    },
+    Done {
+        reply_to: MessageId,
+        result: serde_json::Value,
+    },
+    Request {
+        params: serde_json::Value,
+    },
 }
 
 /// The answer to `hello`.

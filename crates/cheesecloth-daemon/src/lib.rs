@@ -269,6 +269,13 @@ impl cheesecloth_net::Handler for Callbacks {
         }
     }
 
+    fn may_relay(&self, from: NodeId, service: u8, len: usize) -> Result<(), String> {
+        match self.node() {
+            Some(n) => n.messages.may_relay(from, service, len),
+            None => Err("not in a cluster".into()),
+        }
+    }
+
     fn join(&self, from: NodeId, body: Vec<u8>) -> BoxFuture<Result<Vec<u8>, String>> {
         match self.node() {
             Some(n) => n.handle_join(from, body),

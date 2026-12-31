@@ -67,6 +67,11 @@ Two settings change this:
 
 ## Limits
 
+- Relays can read the control messages they pass on, and so the
+  [messages between apps](LOCAL-API.md#messages-between-apps), such as the
+  names of files that one member offers to another. They can't change them.
+  WireGuard traffic never goes through a relay. Give `relay` only to
+  machines that may see these messages.
 - Protected mode stops a bad voter. It does not stop a bad admin from doing
   what admins may do.
 - If voters in relaxed mode agree on two different histories, protected mode

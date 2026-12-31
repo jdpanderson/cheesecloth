@@ -10,7 +10,7 @@ pub mod token;
 
 use std::time::SystemTime;
 
-pub use id::{ClusterId, NodeId, ParseWgKeyError, ProposalId, WgKey};
+pub use id::{ClusterId, MessageId, NodeId, ParseWgKeyError, ProposalId, WgKey};
 pub use identity::{
     Domain, Identity, MAX_SIGNATURE_LEN, PUBLIC_KEY_LEN, PublicKey, Signature, Signed, verify,
 };

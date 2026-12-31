@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Messages between apps on different members, over the control plane. The
+  local API has `message_send`, `message_reply` and `message_receive`, and
+  the CLI has `cheesecloth message`. Messages have limits on size, number
+  and rate. Relays can read the messages they pass on. See
+  [LOCAL-API.md](docs/LOCAL-API.md#messages-between-apps).
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

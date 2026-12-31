@@ -1,18 +1,22 @@
 //! `cheesecloth`: the daemon and the command-line interface to it.
 
-use std::{net::IpAddr, path::PathBuf, time::Duration};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use cheesecloth_core::{
-    MAPPED_KEEPALIVE_SECS, NAT_KEEPALIVE_SECS, now_ms,
+    MAPPED_KEEPALIVE_SECS, MessageId, NAT_KEEPALIVE_SECS, now_ms,
     state::{INVITE_TTL, Permissions, SettingKey},
 };
 use cheesecloth_daemon::{
     Options, RelayMode,
     api::{
         self, ApiError, ApiRequest, ChangeView, ConfigView, ErrorCode, ErrorDocument, InitView,
-        InviteView, JoinView, LeaveView, NodePhase, PeerView, PortMapView, ProposalKindView,
-        ProposalView, StatusView,
+        InviteView, JoinView, LeaveView, MessageError, NodePhase, PeerView, PortMapView,
+        ProposalKindView, ProposalView, ReceivedView, SentState, SentView, StatusView,
     },
 };
 use cheesecloth_wg::BackendKind;
@@ -46,6 +50,10 @@ fn keepalive_help() -> String {
          control plane's QUIC keep-alive is always {NAT_KEEPALIVE_SECS} s."
     )
 }
+
+/// How long one `message_receive` of `message listen` waits. Then it sends
+/// the next one.
+const LISTEN_WAIT_SECS: u64 = 60;
 
 fn default_state_dir() -> PathBuf {
     if cfg!(target_os = "macos") {
@@ -188,6 +196,59 @@ enum Cmd {
         #[command(subcommand)]
         action: ConfigCmd,
     },
+    /// Messages between apps on different members, for scripts and tests.
+    /// Relays can read them.
+    Message {
+        #[command(subcommand)]
+        action: MessageCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum MessageCmd {
+    /// Send a message. Prints its ID.
+    Send {
+        /// The member, by node ID prefix or name.
+        node: String,
+        /// `namespace.name`, such as chat.say.
+        method: String,
+        /// The parameters, as JSON.
+        #[arg(default_value = "null", value_parser = json)]
+        params: Value,
+        /// Keep trying for this many seconds, at most 600.
+        #[arg(long, default_value_t = 0)]
+        ttl: u64,
+    },
+    /// Reply to a message. Prints the ID of the reply.
+    Reply {
+        /// The member that sent the message.
+        node: String,
+        /// The method of the message.
+        method: String,
+        /// The ID of the message.
+        id: MessageId,
+        /// The result, as JSON.
+        #[arg(default_value = "null", value_parser = json)]
+        result: Value,
+        /// Reply with an error instead of a result.
+        #[arg(long, num_args = 2, value_names = ["CODE", "MESSAGE"], conflicts_with = "result")]
+        error: Option<Vec<String>>,
+        /// Keep trying for this many seconds, at most 600.
+        #[arg(long, default_value_t = 0)]
+        ttl: u64,
+    },
+    /// Print the messages to a namespace as they arrive, one JSON object on
+    /// each line.
+    Listen {
+        namespace: String,
+        /// Stop after this many messages.
+        #[arg(long)]
+        count: Option<usize>,
+        /// Stop when the standard input closes, and so when the program
+        /// that started this command ends.
+        #[arg(long)]
+        until_stdin_closes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -197,6 +258,11 @@ enum ConfigCmd {
     /// Change a setting. Needs the current number of approvals.
     #[command(long_about = set_help())]
     Set { key: String, value: String },
+}
+
+/// Reads an argument as JSON. Without this, clap takes it as a JSON string.
+fn json(text: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str(text)
 }
 
 #[tokio::main]
@@ -248,6 +314,7 @@ async fn run(cli: Cli) -> Result<()> {
         } => key.clone(),
         _ => None,
     };
+    let mut listening = None;
     let req = match cli.command {
         Cmd::Daemon {
             relay,
@@ -322,6 +389,51 @@ async fn run(cli: Cli) -> Result<()> {
             ConfigCmd::Get { .. } => ApiRequest::ConfigGet,
             ConfigCmd::Set { key, value } => ApiRequest::ConfigSet { key, value },
         },
+        Cmd::Message { action } => match action {
+            MessageCmd::Send {
+                node,
+                method,
+                params,
+                ttl,
+            } => ApiRequest::MessageSend {
+                to: node,
+                method,
+                params,
+                ttl_secs: ttl,
+            },
+            MessageCmd::Reply {
+                node,
+                method,
+                id,
+                result,
+                error,
+                ttl,
+            } => {
+                let error = error.map(|e| {
+                    let [code, message] = e.try_into().expect("clap checks for two values");
+                    MessageError { code, message }
+                });
+                ApiRequest::MessageReply {
+                    to: node,
+                    method,
+                    reply_to: id,
+                    result: error.is_none().then_some(result),
+                    error,
+                    ttl_secs: ttl,
+                }
+            }
+            MessageCmd::Listen {
+                namespace,
+                count,
+                until_stdin_closes,
+            } => {
+                listening = Some((count, until_stdin_closes));
+                ApiRequest::MessageReceive {
+                    namespace,
+                    wait_secs: LISTEN_WAIT_SECS,
+                }
+            }
+        },
     };
     let socket = cheesecloth_daemon::socket_path(&cli.state_dir, cli.socket.as_deref())
         .with_context(|| {
@@ -332,6 +444,16 @@ async fn run(cli: Cli) -> Result<()> {
             )
         })
         .map_err(|e| api::with_code(e, ErrorCode::DaemonUnavailable))?;
+    if let Some((count, until_stdin_closes)) = listening {
+        let listen = listen(&socket, &req, count);
+        if !until_stdin_closes {
+            return listen.await;
+        }
+        return tokio::select! {
+            result = listen => result,
+            _ = stdin_closed() => Ok(()),
+        };
+    }
     let value: Value = api::call(&socket, &req).await?;
     if json_out {
         println!("{}", serde_json::to_string_pretty(&value)?);
@@ -393,6 +515,14 @@ async fn run(cli: Cli) -> Result<()> {
             }
         },
         ApiRequest::Stop => println!("Stopped."),
+        ApiRequest::MessageSend { .. } | ApiRequest::MessageReply { .. } => {
+            let v: SentView = api::decode(value)?;
+            println!("{}", v.id);
+            if v.state == SentState::Queued {
+                eprintln!("Not delivered yet; the daemon tries again.");
+            }
+        }
+        ApiRequest::MessageReceive { .. } => unreachable!("`listen` sends it"),
         ApiRequest::Hello => unreachable!("no command sends hello; api::call does"),
         ApiRequest::Remove { .. }
         | ApiRequest::Approve { .. }
@@ -400,6 +530,32 @@ async fn run(cli: Cli) -> Result<()> {
         | ApiRequest::ConfigSet { .. } => print_change(&api::decode::<ChangeView>(value)?),
     }
     Ok(())
+}
+
+/// Sends `req`, a `message_receive`, again and again on one connection, and
+/// prints the messages, until there were `count` of them.
+async fn listen(socket: &Path, req: &ApiRequest, count: Option<usize>) -> Result<()> {
+    let mut client = api::Client::connect(socket).await?;
+    let mut left = count.unwrap_or(usize::MAX);
+    while left > 0 {
+        let received: ReceivedView = client.request(req).await?;
+        for message in received.messages.iter().take(left) {
+            println!("{}", serde_json::to_string(message)?);
+            left -= 1;
+        }
+    }
+    Ok(())
+}
+
+/// Waits until the standard input closes. The thread is not tokio's, which
+/// would wait for its read before this program ends.
+async fn stdin_closed() {
+    let (closed, wait) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        drop(closed);
+    });
+    let _ = wait.await;
 }
 
 fn print_change(c: &ChangeView) {

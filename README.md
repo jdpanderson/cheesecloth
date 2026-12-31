@@ -76,6 +76,10 @@ sudo cheesecloth leave
 sudo cheesecloth config get
 sudo cheesecloth config set approvals_required 1
 
+# Pass messages between scripts or apps on two nodes (relays can read them)
+sudo cheesecloth message listen chat
+sudo cheesecloth message send '<name-or-node-id-prefix>' chat.say '"hello"'
+
 # When approvals are configured, approve actions proposed by another node
 sudo cheesecloth pending
 sudo cheesecloth approve '<proposal-token>'

@@ -1,4 +1,7 @@
-//! Cluster commands: invites, removal, approvals and settings.
+//! Cluster commands: invites, removal, approvals and settings. Also messages
+//! between apps.
+
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::{Result, bail};
 use cheesecloth_core::{
@@ -10,9 +13,14 @@ use cheesecloth_core::{
 use crate::{
     Daemon,
     api::{
-        ApiError, ConfigView, ErrorCode, InviteView, ProposalKindView, ProposalView, SettingView,
+        ApiError, ConfigView, ErrorCode, InviteView, ProposalKindView, ProposalView, ReceivedView,
+        SentView, SettingView,
     },
-    node::Node,
+    node::{
+        Node,
+        messages::{Listener, MAX_WAIT},
+    },
+    proto::MessageContent,
 };
 
 impl Daemon {
@@ -204,5 +212,50 @@ impl Daemon {
         let change = SettingChange::parse(key, value)
             .map_err(|e| ApiError::new(ErrorCode::InvalidSetting, e.to_string()))?;
         node.submit(Command::ProposeSetting { change }).await
+    }
+
+    // ------------------------------------------------------ messages
+
+    /// Sends a message to an app on the member `to`.
+    pub async fn message_send(
+        &self,
+        to: &str,
+        method: String,
+        content: MessageContent,
+        ttl_secs: u64,
+    ) -> Result<SentView> {
+        let node = self.require_node()?;
+        let to = self.resolve_node(&node, to)?;
+        let ttl = Duration::from_secs(ttl_secs);
+        let send = node.send_message(to, method, content, ttl);
+        let (id, state) = node.lifetime.run(send).await??;
+        Ok(SentView { id, state })
+    }
+
+    /// Waits for messages to `namespace`. `listening` has the namespaces of
+    /// the caller's connection; the first request adds this one.
+    pub(crate) async fn message_receive(
+        &self,
+        listening: &mut HashMap<String, Listener>,
+        namespace: &str,
+        wait_secs: u64,
+    ) -> Result<ReceivedView> {
+        let wait = Duration::from_secs(wait_secs);
+        if wait > MAX_WAIT {
+            bail!(ApiError::new(
+                ErrorCode::InvalidRequest,
+                format!("wait_secs is at most {}", MAX_WAIT.as_secs()),
+            ));
+        }
+        let node = self.require_node()?;
+        // A listener of an earlier membership gets no more messages.
+        listening.retain(|_, l| l.is_of(&node.messages));
+        if !listening.contains_key(namespace) {
+            let listener = node.messages.listen(namespace)?;
+            listening.insert(namespace.into(), listener);
+        }
+        let receive = node.receive_messages(&listening[namespace], wait);
+        let messages = node.lifetime.run(receive).await??;
+        Ok(ReceivedView { messages })
     }
 }

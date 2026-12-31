@@ -101,6 +101,11 @@ bytes32_id!(
     ProposalId
 );
 
+bytes32_id!(
+    /// A random identifier of one message between apps.
+    MessageId
+);
+
 impl ProposalId {
     /// Sequence is only a catch-up hint; authorization compares all 32 bytes.
     pub fn sequence(self) -> u64 {

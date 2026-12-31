@@ -304,6 +304,15 @@ else
     fail "NATed members can make changes" "$out"
 fi
 
+# Apps on NATed members exchange messages through the relay.
+$ENGINE exec -d $P-n2 sh -c 'cheesecloth message listen chat --count 1 > /tmp/heard'
+heard() { ex n2 "grep -F '\"params\":[\"hello\"]' /tmp/heard" >/dev/null; }
+if out=$(cc n1 message send n2 chat.say '["hello"]' --ttl 30 2>&1) && wait_for 30 heard; then
+    pass "an app on n1 sends a message to an app on n2"
+else
+    fail "messages between apps" "$out; n2 got: $(ex n2 'cat /tmp/heard')"
+fi
+
 # Removal (from a NATed member) propagates everywhere.
 n4id=$(json n4 status | sed -n 's/.*"node_id": "\([0-9a-f]*\)".*/\1/p')
 n4key=$(ex n4 "wg show cheesecloth0 public-key")

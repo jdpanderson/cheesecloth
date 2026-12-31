@@ -275,3 +275,150 @@ async fn a_connection_is_served_as_its_access_allows() {
     assert!(within(lines.next_line()).await.unwrap().is_none());
     d.shutdown().await;
 }
+
+/// A line sent on an API connection, and its answer as JSON.
+async fn exchange(
+    lines: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    write: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    request: &str,
+) -> serde_json::Value {
+    write
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let line = within(lines.next_line()).await.unwrap().unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+/// Waits until `n` namespaces have a listener.
+async fn listening(d: &Arc<Daemon>, n: usize) {
+    let node = d.node().unwrap();
+    within(async {
+        while node.messages.listeners() != n {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_connection_listens_for_messages_until_it_closes() {
+    let (d, _dir) = crate::testing::daemon("api-messages", crate::RelayMode::Never).await;
+    d.init(None).await.unwrap();
+    const WAIT: &str = r#"{"cmd":"message_receive","namespace":"chat","wait_secs":60}"#;
+    const POLL: &str = r#"{"cmd":"message_receive","namespace":"chat","wait_secs":0}"#;
+    let say = |params: &str| {
+        let to = d.node_id();
+        format!(r#"{{"cmd":"message_send","to":"{to}","method":"chat.say","params":{params}}}"#)
+    };
+    let (mut app, mut app_write) = connect_with(&d, Access::Operator);
+    let (mut other, mut other_write) = connect_with(&d, Access::Operator);
+
+    let answer = exchange(&mut other, &mut other_write, &say("1")).await;
+    assert_eq!(answer["err"]["code"], "no_listener");
+
+    // The app waits, and gets the message as it was sent.
+    app_write
+        .write_all(format!("{WAIT}\n").as_bytes())
+        .await
+        .unwrap();
+    listening(&d, 1).await;
+    let answer = exchange(&mut other, &mut other_write, POLL).await;
+    assert_eq!(answer["err"]["code"], "namespace_in_use");
+    let sent = exchange(&mut other, &mut other_write, &say(r#"{"n":[1,"é"]}"#)).await;
+    assert_eq!(sent["ok"]["state"], "delivered");
+    let line = within(app.next_line()).await.unwrap().unwrap();
+    let got: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let message = &got["ok"]["messages"][0];
+    assert_eq!(message["id"], sent["ok"]["id"]);
+    assert_eq!(message["params"], serde_json::json!({"n": [1, "é"]}));
+
+    // Between two requests, the connection still listens.
+    let sent = exchange(&mut other, &mut other_write, &say("2")).await;
+    assert_eq!(sent["ok"]["state"], "delivered");
+    let got = exchange(&mut app, &mut app_write, POLL).await;
+    assert_eq!(got["ok"]["messages"][0]["params"], 2);
+    let got = exchange(&mut app, &mut app_write, POLL).await;
+    assert_eq!(got, serde_json::json!({"ok": {"messages": []}}));
+
+    // A request sent during the wait is answered after it.
+    let first = r#"{"cmd":"message_receive","namespace":"chat","wait_secs":1}"#;
+    app_write
+        .write_all(format!("{first}\n{{\"cmd\":\"hello\"}}\n").as_bytes())
+        .await
+        .unwrap();
+    let line = within(app.next_line()).await.unwrap().unwrap();
+    assert_eq!(line, r#"{"ok":{"messages":[]}}"#);
+    let line = within(app.next_line()).await.unwrap().unwrap();
+    assert!(line.contains("\"api\":"), "{line}");
+
+    // An app that goes away while it waits frees the namespace.
+    app_write
+        .write_all(format!("{WAIT}\n").as_bytes())
+        .await
+        .unwrap();
+    drop((app, app_write));
+    listening(&d, 0).await;
+
+    // Shutdown ends a wait, with an answer.
+    other_write
+        .write_all(format!("{WAIT}\n").as_bytes())
+        .await
+        .unwrap();
+    listening(&d, 1).await;
+    within(d.shutdown()).await;
+    let line = within(other.next_line()).await.unwrap().unwrap();
+    assert_eq!(code_of(&line), "shutting_down");
+}
+
+#[tokio::test]
+async fn message_requests_are_checked() {
+    let (d, _dir) = crate::testing::daemon("api-message-codes", crate::RelayMode::Never).await;
+    let send = |method: &str, params| ApiRequest::MessageSend {
+        to: d.node_id().to_string(),
+        method: method.into(),
+        params,
+        ttl_secs: 0,
+    };
+    let one = serde_json::json!(1);
+    assert_codes(&d, [(send("a.b", one.clone()), ErrorCode::NotInCluster)]).await;
+    d.init(None).await.unwrap();
+    let both = ApiRequest::MessageReply {
+        to: d.node_id().to_string(),
+        method: "a.b".into(),
+        reply_to: Default::default(),
+        result: Some(one.clone()),
+        error: Some(crate::proto::MessageError {
+            code: "no".into(),
+            message: "no".into(),
+        }),
+        ttl_secs: 0,
+    };
+    let receive = ApiRequest::MessageReceive {
+        namespace: "a".into(),
+        wait_secs: 0,
+    };
+    assert_codes(
+        &d,
+        [
+            (send("nodot", one), ErrorCode::InvalidRequest),
+            (
+                send("a.b", "x".repeat(20_000).into()),
+                ErrorCode::MessageTooLarge,
+            ),
+            (both, ErrorCode::InvalidRequest),
+            // It needs a connection to listen on.
+            (receive, ErrorCode::InvalidRequest),
+        ],
+    )
+    .await;
+    let (mut lines, mut write) = connect_with(&d, Access::Operator);
+    for bad in [
+        r#"{"cmd":"message_receive","namespace":"a","wait_secs":3601}"#,
+        r#"{"cmd":"message_receive","namespace":"cheesecloth","wait_secs":0}"#,
+    ] {
+        let answer = exchange(&mut lines, &mut write, bad).await;
+        assert_eq!(answer["err"]["code"], "invalid_request", "{bad}");
+    }
+    d.shutdown().await;
+}
