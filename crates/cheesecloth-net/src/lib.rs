@@ -75,6 +75,11 @@ pub trait Handler: Send + Sync + 'static {
         service: u8,
         body: Vec<u8>,
     ) -> BoxFuture<Result<Vec<u8>, String>>;
+    /// Whether this node, as a relay, passes on a request of `len` bytes to
+    /// `service` for `from`. An error says why not; nothing was delivered.
+    fn may_relay(&self, _from: NodeId, _service: u8, _len: usize) -> Result<(), String> {
+        Ok(())
+    }
     /// An invite redemption from a node that may not be a member.
     fn join(&self, from: NodeId, body: Vec<u8>) -> BoxFuture<Result<Vec<u8>, String>>;
     /// Soft state pushed by a member.
