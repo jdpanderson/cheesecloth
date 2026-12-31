@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
 ### Added
 
 - Each GitHub release has `THIRD-PARTY-NOTICES.md` next to the binaries.
@@ -20,6 +22,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ML-KEM-1024 holds. Like node identities, key exchange no longer uses a
   256-bit curve. Nodes of 0.6.0 can't connect to nodes of this release:
   upgrade all nodes of a network at the same time.
+- Dependency updates, including `tokio` 1.55.1 and `rustix` 1.1.7.
 
 ### Removed
 
