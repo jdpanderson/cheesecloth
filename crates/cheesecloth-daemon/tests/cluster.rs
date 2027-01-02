@@ -529,7 +529,8 @@ async fn client(n: &TestNode) -> api::Client {
 async fn apps_exchange_messages_through_a_relay() {
     use api::{ApiRequest, ContentView, ReceivedView, SentState, SentView};
     let (a, b) = founded_pair().await;
-    let c = start("c", RelayMode::Auto).await;
+    // Not "c", which could also be the start of a node ID.
+    let c = start("carol", RelayMode::Auto).await;
     c.daemon.join(&invite(&a).await).await.unwrap();
     for n in [&b, &c] {
         eventually("3 members", 30, || async { members(n).await == 3 }).await;
@@ -551,14 +552,17 @@ async fn apps_exchange_messages_through_a_relay() {
     let _: ReceivedView = b_app.request(&receive(0)).await.unwrap();
 
     let hello = serde_json::json!({"text": "hello"});
-    let sent: SentView = b_send.request(&send("c", hello.clone(), 30)).await.unwrap();
+    let sent: SentView = b_send
+        .request(&send("carol", hello.clone(), 30))
+        .await
+        .unwrap();
     let got: ReceivedView = c_app.request(&receive(30)).await.unwrap();
     assert_eq!(got.messages.len(), 1);
     let message = &got.messages[0];
     assert_eq!((message.id, message.from_name.as_str()), (sent.id, "b"));
     assert_eq!(message.content, ContentView::Request { params: hello });
     let connected = b.daemon.peers().unwrap();
-    assert!(connected.iter().any(|p| p.name == "c" && !p.connected));
+    assert!(connected.iter().any(|p| p.name == "carol" && !p.connected));
 
     let reply = ApiRequest::MessageReply {
         to: message.from.to_string(),
@@ -578,10 +582,12 @@ async fn apps_exchange_messages_through_a_relay() {
     // c is stopped, then back with no app, then with one.
     drop(c_app);
     let c = c.restart().await;
-    let late = b_send.request::<SentView>(&send("c", 1.into(), 120)).await;
+    let late = b_send
+        .request::<SentView>(&send("carol", 1.into(), 120))
+        .await;
     assert_eq!(late.unwrap().state, SentState::Queued);
     let e = b_send
-        .request::<SentView>(&send("c", 2.into(), 0))
+        .request::<SentView>(&send("carol", 2.into(), 0))
         .await
         .unwrap_err();
     assert!(
