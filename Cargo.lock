@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "cheesecloth"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "cheesecloth-core",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "cheesecloth-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aws-lc-rs",
  "blake3",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "cheesecloth-daemon"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "cheesecloth-net"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "cheesecloth-core",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "cheesecloth-wg"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "cheesecloth-core",

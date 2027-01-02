@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2027-01-02
+
 ### Fixed
 
 - A node behind the same router as another node could get the traffic meant

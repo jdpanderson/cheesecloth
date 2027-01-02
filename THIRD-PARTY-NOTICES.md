@@ -24,7 +24,7 @@ Used by:
 - [encoding_rs 0.8.44](https://crates.io/crates/encoding_rs/0.8.44)
 - [lru-slab 0.1.3](https://crates.io/crates/lru-slab/0.1.3)
 - [multiversion_no_op 1.0.0](https://crates.io/crates/multiversion_no_op/1.0.0)
-- [pnyx 0.2.1](https://crates.io/crates/pnyx/0.2.1)
+- [pnyx 0.2.2](https://crates.io/crates/pnyx/0.2.2)
 - [tinyvec 1.13.3](https://crates.io/crates/tinyvec/1.13.3)
 - [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)
 
@@ -5059,7 +5059,7 @@ Used by:
 - [getrandom 0.2.17](https://crates.io/crates/getrandom/0.2.17)
 - [getrandom 0.3.4](https://crates.io/crates/getrandom/0.3.4)
 - [getrandom 0.4.4](https://crates.io/crates/getrandom/0.4.4)
-- [port-control-client 0.2.2](https://crates.io/crates/port-control-client/0.2.2)
+- [port-control-client 0.2.3](https://crates.io/crates/port-control-client/0.2.3)
 
 ```text
                               Apache License
