@@ -13,6 +13,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for random external ports, not the local ports, and keep them after a
   restart. Create new invites after the upgrade, because a node's external
   ports change.
+- A node no longer goes back to an older state when it learns a newer one
+  during a change (`pnyx` 0.2.2).
 
 ## [0.8.0] - 2027-01-01
 

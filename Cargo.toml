@@ -36,7 +36,7 @@ libc = "0.2"
 nl-wireguard = "0.3"
 parking_lot = "0.12"
 port-control-client = { version = "0.2.3", default-features = false, features = ["upnp", "pcp"] }
-pnyx = "0.2"
+pnyx = "0.2.2"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rand = "0.10"
