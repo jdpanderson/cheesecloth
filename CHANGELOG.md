@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
 ### Added
 
 - Messages between apps on different members, over the control plane. The
@@ -15,6 +17,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [LOCAL-API.md](docs/LOCAL-API.md#messages-between-apps).
 
 ## [0.7.0] - 2026-12-31
+
+This version was not published. 0.8.0 has its changes.
 
 ### Added
 
