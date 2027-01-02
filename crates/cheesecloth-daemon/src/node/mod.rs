@@ -53,6 +53,7 @@ use crate::{
     Options, RelayMode,
     files::Files,
     lifetime,
+    portmap::PortMaps,
     proto::*,
     soft::{SoftState, SoftTable},
     wgrec::WgState,
@@ -130,7 +131,7 @@ pub struct Node {
     pub(crate) files: Files,
     pub soft: Mutex<SoftTable>,
     pub facts: Mutex<LocalFacts>,
-    portmaps: Option<crate::portmap::PortMaps>,
+    portmaps: Option<PortMaps>,
     /// Shared, so that work that calls the backend can take it to a
     /// blocking thread (see `wgrec::with_wg`).
     pub wg: Arc<Mutex<WgState>>,
@@ -207,9 +208,12 @@ impl Node {
             tracing::warn!("can't read the saved transitions, starting without them: {e}");
             proof::Transitions::default()
         });
-        let portmaps = opts
-            .port_mapping
-            .then(|| crate::portmap::PortMaps::start(opts.wg_port, opts.listen_port));
+        let portmaps = if opts.port_mapping {
+            let external = files.load_or_create_external_ports()?;
+            Some(PortMaps::start(opts.wg_port, opts.listen_port, external))
+        } else {
+            None
+        };
         let node = Arc::new(Node {
             wg: Arc::new(Mutex::new(WgState::new(&opts))),
             opts,

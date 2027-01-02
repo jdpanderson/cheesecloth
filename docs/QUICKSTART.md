@@ -78,6 +78,9 @@ Behind NAT, machines need a relay to exchange control messages. WireGuard
 traffic is never relayed: if hole punching and port mapping both fail, add a
 reachable address or forward the port. NAT traversal works for IPv4 only.
 
+If you forward ports by hand to more than one machine behind the same router,
+give each machine its own ports with `--listen-port` and `--wg-port`.
+
 ## Running without root
 
 The daemon needs root, or `CAP_NET_ADMIN` and `CAP_NET_RAW`. To use the CLI

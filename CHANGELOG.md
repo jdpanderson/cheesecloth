@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A node behind the same router as another node could get the traffic meant
+  for that node, so joins and connections failed. Nodes now ask the router
+  for random external ports, not the local ports, and keep them after a
+  restart. Create new invites after the upgrade, because a node's external
+  ports change.
+
 ## [0.8.0] - 2027-01-01
 
 ### Added

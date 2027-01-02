@@ -75,3 +75,18 @@ fn others_may_pass_through_the_state_directory_but_not_list_it() {
     assert_eq!(mode(&files.transitions()), 0o600);
     assert_eq!(load::<u32>(&files.transitions()).unwrap(), Some(7));
 }
+
+#[test]
+fn external_ports_stay_the_same() {
+    let tmp = tempfile::tempdir().unwrap();
+    let files = Files::new(tmp.path()).unwrap();
+    let ports = files.load_or_create_external_ports().unwrap();
+    assert_eq!(files.load_or_create_external_ports().unwrap(), ports);
+    // Leaving a cluster keeps them.
+    files.delete_cluster().unwrap();
+    assert_eq!(files.load_or_create_external_ports().unwrap(), ports);
+
+    fs::write(files.external_ports(), b"{not json").unwrap();
+    let e = files.load_or_create_external_ports().unwrap_err();
+    assert!(format!("{e:#}").contains("external-ports.json"), "{e:#}");
+}

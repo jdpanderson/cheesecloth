@@ -283,6 +283,13 @@ if wait_for 90 has_mappings; then
 else
     fail "n5's router grants port mappings" "$(cc n5 status; ex rd 'nft list table inet filter')"
 fi
+# The external ports are not the default ports, which other nodes behind the
+# same router would also send from.
+if [[ $(mappings) != *:5182[01]" ("* ]]; then
+    pass "the external ports differ from the local ports"
+else
+    fail "the external ports differ from the local ports" "$(mappings)"
+fi
 n5_relay() { json n5 status | grep '"relay": true' >/dev/null; }
 if wait_for 60 n5_relay; then
     pass "a mapped control port makes n5 a relay (confirmed by dial-back)"

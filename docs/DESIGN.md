@@ -236,6 +236,11 @@ The daemon asks the router for IPv4 port mappings with UPnP or PCP, and
 releases them on shutdown. `--no-port-mapping` turns this off. `status` shows
 each mapping, or its error.
 
+It asks for random external ports, and keeps them after a restart. A router
+may use a port that it mapped to one machine for another machine's outgoing
+traffic. With the same port number on both, traffic for one node could reach
+another node behind the same router.
+
 WireGuard keepalive is 25 seconds behind NAT, 300 seconds with a router
 mapping, and off when public. `--keepalive` overrides it. Punched paths
 always keep a keepalive. QUIC keepalive is always 25 seconds.
@@ -268,6 +273,7 @@ at its next start, and doesn't start until it succeeds.
 | State file | Holds |
 | --- | --- |
 | `identity.key`, `wireguard.key` | the node's keys; kept after leaving |
+| `external-ports.json` | the external ports to ask the router for; kept after leaving |
 | `cluster.json` | the cluster ID, and any pending join |
 | `acceptor.0`, `acceptor.1` | voting records and the latest state with its proof, in two copies |
 | `transitions.bin` | configuration change proofs |

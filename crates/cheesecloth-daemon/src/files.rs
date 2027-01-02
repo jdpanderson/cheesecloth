@@ -13,6 +13,8 @@ use cheesecloth_core::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::portmap::ExternalPorts;
+
 /// A join waiting for approvals.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PendingJoin {
@@ -70,6 +72,10 @@ impl Files {
 
     pub fn cluster(&self) -> PathBuf {
         self.dir.join("cluster.json")
+    }
+
+    pub fn external_ports(&self) -> PathBuf {
+        self.dir.join("external-ports.json")
     }
 
     pub fn cleanup(&self) -> PathBuf {
@@ -152,6 +158,20 @@ impl Files {
             }
         }
         Ok(())
+    }
+
+    /// Loads the external ports to ask the router for, choosing them if
+    /// needed. They stay the same after a restart, so that the addresses in
+    /// invites and member records stay valid.
+    pub fn load_or_create_external_ports(&self) -> Result<ExternalPorts> {
+        let path = self.external_ports();
+        if let Some(ports) = load_json(&path)? {
+            return Ok(ports);
+        }
+        let ports = ExternalPorts::random();
+        self.save_json(&path, &ports)
+            .with_context(|| format!("saving {}", path.display()))?;
+        Ok(ports)
     }
 
     /// Loads the WireGuard private key, creating one if needed.
